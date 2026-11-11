@@ -22,6 +22,16 @@ function wallLine(x, y, dir, length) {
   return walls
 }
 
+// Helper: generate filled circle of cells
+function circle(cx, cy, radius) {
+  const cells = []
+  const r = Math.floor(radius)
+  for (let c = -r; c <= r; c++)
+    for (let row = -r; row <= r; row++)
+      if (c * c + row * row <= r * r) cells.push(`${cx + c},${cy + row}`)
+  return cells
+}
+
 export const BUILDING_TEMPLATES = [
   // ── 1. Suburban House (2-story) ────────────────────────────────────
   {
@@ -440,6 +450,59 @@ export const BUILDING_TEMPLATES = [
           // Balcony
           { typeKey: 'plant', col: 1, row: 17, rotation: 0 },
           { typeKey: 'plant', col: 9, row: 17, rotation: 0 },
+        ],
+      },
+    ],
+  },
+
+  // ── 6. Round House — demonstrates curved walls ──────────────────────
+  {
+    id: 'roundhouse',
+    name: 'Round House',
+    icon: '⭕',
+    desc: 'Open-plan circular home with curved walls — living, kitchen, bedroom, bath',
+    floors: [
+      {
+        level: 0,
+        label: 'Ground Floor',
+        gridW: 30, gridD: 30,
+        cells: [
+          // Main circle — radius 10 centered at (15, 15)
+          ...circle(15, 15, 10),
+        ],
+        curveWalls: [
+          { id: 'outer_circle', type: 'circle', cx: 15, cy: 15, radius: 10.5 },
+        ],
+        internalWalls: [
+          // Bedroom divider — straight wall from center toward east
+          ...wallLine(15, 10, 'S', 6),
+          // Bathroom divider — short wall off bedroom wall
+          ...wallLine(15, 10, 'E', 5),
+          // Kitchen divider — partial wall from center toward west
+          ...wallLine(15, 18, 'W', 5),
+        ],
+        doorOpenings: [
+          '15,13:S',  // Living → Bedroom
+          '17,10:E',  // Bedroom → Bathroom
+          '13,18:W',  // Living → Kitchen
+        ],
+        zoneLabels: {
+          'zone_12,12': 'Living Room',
+          'zone_17,12': 'Bedroom',
+          'zone_19,8': 'Bathroom',
+          'zone_10,20': 'Kitchen',
+        },
+        items: [
+          // Living room
+          { typeKey: 'sofa', col: 11, row: 13, rotation: 0 },
+          { typeKey: 'coffeeTable', col: 12, row: 12, rotation: 0 },
+          { typeKey: 'floorLamp', col: 10, row: 11, rotation: 0 },
+          // Bedroom
+          { typeKey: 'bed', col: 17, row: 12, rotation: 0 },
+          { typeKey: 'nightstand', col: 16, row: 12, rotation: 0 },
+          { typeKey: 'dresser', col: 20, row: 11, rotation: 90 },
+          // Kitchen
+          { typeKey: 'desk', col: 10, row: 20, rotation: 0 },
         ],
       },
     ],

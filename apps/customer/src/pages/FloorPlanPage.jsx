@@ -48,11 +48,14 @@ const SHAPE_STAMPS = [
 
 function generateShapeCells(shapeId, centerC, centerR, size = 6) {
   const cells = []
+  const curves = []  // curve definitions for smooth 3D rendering
   const half = Math.floor(size / 2)
   if (shapeId === 'circle') {
     for (let c = -half; c <= half; c++)
       for (let r = -half; r <= half; r++)
         if (c * c + r * r <= half * half) cells.push([centerC + c, centerR + r])
+    // Store mathematical circle for smooth wall rendering
+    curves.push({ type: 'circle', cx: centerC, cy: centerR, radius: half + 0.5 })
   } else if (shapeId === 'lshape') {
     // Vertical bar
     for (let r = 0; r < size; r++) for (let c = 0; c < Math.ceil(size / 2); c++) cells.push([centerC + c, centerR + r])
@@ -69,6 +72,17 @@ function generateShapeCells(shapeId, centerC, centerR, size = 6) {
       const indent = Math.floor(Math.abs(r) / 2)
       for (let c = -half + indent; c <= half - indent; c++) cells.push([centerC + c, centerR + r])
     }
+    // Store 6 angled line segments for the hexagon edges
+    const R = half + 0.5
+    for (let i = 0; i < 6; i++) {
+      const a1 = (Math.PI / 3) * i - Math.PI / 6
+      const a2 = (Math.PI / 3) * (i + 1) - Math.PI / 6
+      curves.push({
+        type: 'line',
+        x1: centerC + R * Math.cos(a1), y1: centerR + R * Math.sin(a1),
+        x2: centerC + R * Math.cos(a2), y2: centerR + R * Math.sin(a2),
+      })
+    }
   } else if (shapeId === 'pointed') {
     // Triangle pointing up
     for (let r = 0; r < size; r++) {
@@ -76,8 +90,15 @@ function generateShapeCells(shapeId, centerC, centerR, size = 6) {
       const start = Math.floor((size - w * 2) / 2)
       for (let c = -w; c <= w; c++) cells.push([centerC + c, centerR + r])
     }
+    // Store 3 angled line segments for the triangle edges
+    const top = [centerC, centerR]
+    const bl = [centerC - size, centerR + size - 1]
+    const br = [centerC + size, centerR + size - 1]
+    curves.push({ type: 'line', x1: top[0], y1: top[1], x2: br[0], y2: br[1] })
+    curves.push({ type: 'line', x1: br[0], y1: br[1], x2: bl[0], y2: bl[1] })
+    curves.push({ type: 'line', x1: bl[0], y1: bl[1], x2: top[0], y2: top[1] })
   }
-  return cells
+  return { cells, curves }
 }
 const PRIMARY_TOOLS   = TOOLS.filter(t => t.primary)
 const SECONDARY_TOOLS = TOOLS.filter(t => !t.primary)
@@ -130,9 +151,10 @@ export function detectRoomZones(cells, internalWalls, doorOpenings) {
 const ZONE_COLORS = ['#3a5a8a40','#8a5a3a40','#3a8a5a40','#8a3a5a40','#5a8a3a40','#5a3a8a40','#8a8a3a40','#3a8a8a40']
 
 export default function FloorPlanPage({
-  gridW, gridD, cells, internalWalls, doorOpenings, items,
+  gridW, gridD, cells, internalWalls, doorOpenings, curveWalls, items,
   onToggleCell, onToggleWall, onResizeGrid, onDone,
-  onAddStairs, onRemoveStairs, onAddDoor, onRemoveDoor, onAddExteriorDoor, onSetDoorStyle,
+  onAddStairs, onRemoveStairs, onAddDoor, onRemoveDoor, onAddExteriorDoor, onSetDoorStyle, onMoveDoor,
+  onAddCurveWalls,  // (curveDefs[]) => void — store curve metadata for smooth 3D walls
   onBulkAddCells,
   roomZoneLabels, onSetZoneLabel,
   onEditZone,
@@ -159,6 +181,7 @@ export default function FloorPlanPage({
   const [hoverInfo, setHoverInfo] = useState(null)
   const rectRef = useRef(null)
   const wallDragRef = useRef(null)
+  const wallDragRafRef = useRef(null) // throttle wall-drag state updates to 1/frame
   const resizeDragRef = useRef(null)
   const [wallStart, setWallStart] = useState(null) // { col, row, dir, axis } for tap-tap wall drawing
   // Copy room: { cells: Set of relative "dc,dr", walls: Set of relative edges, w, d }
@@ -288,11 +311,15 @@ export default function FloorPlanPage({
     if (!canvas) return
     const ctx = canvas.getContext('2d')
     const dpr = window.devicePixelRatio || 1
-    canvas.width = canvasSize.w * dpr
-    canvas.height = canvasSize.h * dpr
-    canvas.style.width = canvasSize.w + 'px'
-    canvas.style.height = canvasSize.h + 'px'
-    ctx.scale(dpr, dpr)
+    // Only reset canvas dimensions when they change — avoids expensive full context reset on every hover/redraw
+    const needsW = canvasSize.w * dpr, needsH = canvasSize.h * dpr
+    if (canvas.width !== needsW || canvas.height !== needsH) {
+      canvas.width = needsW
+      canvas.height = needsH
+      canvas.style.width = canvasSize.w + 'px'
+      canvas.style.height = canvasSize.h + 'px'
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
     ctx.fillStyle = '#0c0c1a'
     ctx.fillRect(0, 0, canvasSize.w, canvasSize.h)
@@ -335,13 +362,37 @@ export default function FloorPlanPage({
           ctx.fillRect(offsetX + c * cellSize - 0.5, offsetY + r * cellSize - 0.5, 1, 1)
     }
 
-    // Room zone fills
+    // Smooth filled circles for curve-based rooms (drawn BEFORE zone fills so zones overlay)
+    if (curveWalls?.length) {
+      for (const cv of curveWalls) {
+        if (cv.type === 'circle') {
+          ctx.fillStyle = '#18182a'
+          ctx.beginPath()
+          ctx.arc(offsetX + cv.cx * cellSize, offsetY + cv.cy * cellSize, cv.radius * cellSize, 0, Math.PI * 2)
+          ctx.fill()
+        }
+      }
+    }
+
+    // Room zone fills — use smooth shapes for zones within curves
+    const isCellOnCurve = (c, r) => {
+      if (!curveWalls?.length) return false
+      for (const cv of curveWalls) {
+        if (cv.type === 'circle') {
+          if ((c + 0.5 - cv.cx) ** 2 + (r + 0.5 - cv.cy) ** 2 <= (cv.radius + 0.5) ** 2) return true
+        }
+      }
+      return false
+    }
     roomZones.forEach(({ id: zoneId, cells: zoneCells }, zi) => {
       const isSelectedZone = zi === selectedZoneIdx
       ctx.fillStyle = isSelectedZone ? 'rgba(120,90,238,0.25)' : ZONE_COLORS[zi % ZONE_COLORS.length]
       for (const key of zoneCells) {
         const [c, r] = key.split(',').map(Number)
-        ctx.fillRect(offsetX + c * cellSize + 0.5, offsetY + r * cellSize + 0.5, cellSize - 1, cellSize - 1)
+        // Skip per-cell rectangle if it's inside a curve — the circle fill handles it
+        if (!isCellOnCurve(c, r)) {
+          ctx.fillRect(offsetX + c * cellSize + 0.5, offsetY + r * cellSize + 0.5, cellSize - 1, cellSize - 1)
+        }
       }
       // Selected zone border
       if (isSelectedZone) {
@@ -349,6 +400,7 @@ export default function FloorPlanPage({
         ctx.lineWidth = 2
         for (const key of zoneCells) {
           const [c, r] = key.split(',').map(Number)
+          if (isCellOnCurve(c, r)) continue  // skip jagged zone borders on curves
           const x = offsetX + c * cellSize, y = offsetY + r * cellSize
           if (!zoneCells.has(`${c},${r-1}`)) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y); ctx.stroke() }
           if (!zoneCells.has(`${c},${r+1}`)) { ctx.beginPath(); ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize); ctx.stroke() }
@@ -412,66 +464,216 @@ export default function FloorPlanPage({
       ctx.strokeRect(offsetX + c * cellSize + 0.5, offsetY + r * cellSize + 0.5, cellSize - 1, cellSize - 1)
     }
 
-    // Boundary walls
+    // Boundary walls — skip edges that fall on a curve (drawn smooth below)
+    const isEdgeOnCurve = (c, r, dc, dr) => {
+      if (!curveWalls?.length) return false
+      const mx = c + 0.5 + dc * 0.5, my = r + 0.5 + dr * 0.5
+      for (const cv of curveWalls) {
+        if (cv.type === 'circle') {
+          const dist = Math.sqrt((mx - cv.cx) ** 2 + (my - cv.cy) ** 2)
+          if (Math.abs(dist - cv.radius) < 1.2) return true
+        }
+        if (cv.type === 'line') {
+          const dx = cv.x2 - cv.x1, dy = cv.y2 - cv.y1, len2 = dx * dx + dy * dy
+          if (len2 === 0) continue
+          const t = Math.max(0, Math.min(1, ((mx - cv.x1) * dx + (my - cv.y1) * dy) / len2))
+          const d = Math.sqrt((mx - cv.x1 - t * dx) ** 2 + (my - cv.y1 - t * dy) ** 2)
+          if (d < 1.2) return true
+        }
+      }
+      return false
+    }
     ctx.strokeStyle = '#8888b0'
     ctx.lineWidth = Math.max(2, cellSize * 0.1)
     ctx.lineCap = 'round'
     for (const key of cells) {
       const [c, r] = key.split(',').map(Number)
       const x = offsetX + c * cellSize, y = offsetY + r * cellSize
-      if (!cells.has(`${c},${r-1}`)) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y); ctx.stroke() }
-      if (!cells.has(`${c},${r+1}`)) { ctx.beginPath(); ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize); ctx.stroke() }
-      if (!cells.has(`${c-1},${r}`)) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize); ctx.stroke() }
-      if (!cells.has(`${c+1},${r}`)) { ctx.beginPath(); ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize); ctx.stroke() }
+      if (!cells.has(`${c},${r-1}`) && !isEdgeOnCurve(c, r, 0, -1)) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y); ctx.stroke() }
+      if (!cells.has(`${c},${r+1}`) && !isEdgeOnCurve(c, r, 0, 1))  { ctx.beginPath(); ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize); ctx.stroke() }
+      if (!cells.has(`${c-1},${r}`) && !isEdgeOnCurve(c, r, -1, 0)) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize); ctx.stroke() }
+      if (!cells.has(`${c+1},${r}`) && !isEdgeOnCurve(c, r, 1, 0))  { ctx.beginPath(); ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize); ctx.stroke() }
     }
 
-    // Wall segment measurements
-    if (showMeasurements && cellSize >= 10) {
-      // Trace horizontal and vertical boundary wall runs
+    // Smooth curve walls — draw arcs and angled lines instead of staircase edges
+    if (curveWalls?.length) {
+      ctx.strokeStyle = '#a0a0d0'
+      ctx.lineWidth = Math.max(2.5, cellSize * 0.12)
+      ctx.setLineDash([])
+      for (const cv of curveWalls) {
+        if (cv.type === 'circle') {
+          const px = offsetX + cv.cx * cellSize
+          const py = offsetY + cv.cy * cellSize
+          const pr = cv.radius * cellSize
+          ctx.beginPath()
+          ctx.arc(px, py, pr, 0, Math.PI * 2)
+          ctx.stroke()
+        } else if (cv.type === 'line') {
+          ctx.beginPath()
+          ctx.moveTo(offsetX + cv.x1 * cellSize, offsetY + cv.y1 * cellSize)
+          ctx.lineTo(offsetX + cv.x2 * cellSize, offsetY + cv.y2 * cellSize)
+          ctx.stroke()
+        }
+      }
+    }
+
+    // CAD-style wall segment measurements — breaks at internal walls
+    if (showMeasurements && cellSize >= 8) {
+      const dimOff = Math.max(14, cellSize * 0.6)  // offset from wall to dimension line
+      const tickH = 3  // tick mark half-length
+      const dimFont = `bold ${Math.max(8, cellSize * 0.26)}px Outfit, sans-serif`
+      const intDimFont = `${Math.max(7, cellSize * 0.22)}px Outfit, sans-serif`
+      const drawDimLine = (x1, y1, x2, y2, label, isVert, isInternal) => {
+        ctx.strokeStyle = isInternal ? '#50b08880' : '#506888'
+        ctx.fillStyle = isInternal ? '#70d0a0' : '#a0b8d0'
+        ctx.lineWidth = 1
+        ctx.font = isInternal ? intDimFont : dimFont
+        ctx.setLineDash([]); ctx.beginPath()
+        ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke()
+        // Tick marks at ends
+        ctx.beginPath()
+        if (isVert) {
+          ctx.moveTo(x1 - tickH, y1); ctx.lineTo(x1 + tickH, y1)
+          ctx.moveTo(x2 - tickH, y2); ctx.lineTo(x2 + tickH, y2)
+        } else {
+          ctx.moveTo(x1, y1 - tickH); ctx.lineTo(x1, y1 + tickH)
+          ctx.moveTo(x2, y2 - tickH); ctx.lineTo(x2, y2 + tickH)
+        }
+        ctx.stroke()
+        ctx.textAlign = 'center'
+        if (isVert) {
+          ctx.save(); ctx.translate((x1 + x2) / 2 - 3, (y1 + y2) / 2)
+          ctx.rotate(-Math.PI / 2); ctx.fillText(label, 0, 0); ctx.restore()
+        } else {
+          ctx.fillText(label, (x1 + x2) / 2, (y1 + y2) / 2 - 3)
+        }
+      }
+      // Collect boundary wall runs, split only at real room-divider walls (extending 2+ cells deep)
       const measured = new Set()
-      ctx.fillStyle = '#a0b0c8'
-      ctx.font = `bold ${Math.max(8, cellSize * 0.28)}px Outfit, sans-serif`
-      ctx.textAlign = 'center'
+      const hasIntWall = (c, r, dir) => {
+        const k = `${c},${r}:${dir}`
+        if (internalWalls?.has(k)) return true
+        const opp = { N: 'S', S: 'N', W: 'E', E: 'W' }[dir]
+        const nc = dir === 'W' ? c-1 : dir === 'E' ? c+1 : c
+        const nr = dir === 'N' ? r-1 : dir === 'S' ? r+1 : r
+        return internalWalls?.has(`${nc},${nr}:${opp}`) || false
+      }
+      // Check if a perpendicular wall at (c,r,dir) extends at least 2 cells deep (a real room divider)
+      const isDeepWall = (c, r, perpDir, runDir) => {
+        if (!hasIntWall(c, r, perpDir)) return false
+        // Check if wall continues deeper (perpendicular to the boundary run)
+        if (runDir === 'N' || runDir === 'S') {
+          // Boundary is horizontal, perp wall is vertical (W/E) — check if it extends south or north
+          return hasIntWall(c, r + 1, perpDir) || hasIntWall(c, r - 1, perpDir)
+        } else {
+          // Boundary is vertical, perp wall is horizontal (N/S) — check if it extends east or west
+          return hasIntWall(c + 1, r, perpDir) || hasIntWall(c - 1, r, perpDir)
+        }
+      }
       for (const key of cells) {
         const [c, r] = key.split(',').map(Number)
-        // North wall run
+        // North boundary — run east
         if (!cells.has(`${c},${r-1}`) && !measured.has(`N:${c},${r}`)) {
-          let len = 1; let cc = c + 1
-          while (cells.has(`${cc},${r}`) && !cells.has(`${cc},${r-1}`)) { len++; measured.add(`N:${cc},${r}`); cc++ }
-          measured.add(`N:${c},${r}`)
-          if (len > 1) {
-            const mx = offsetX + (c + len / 2) * cellSize, my = offsetY + r * cellSize - 3
-            ctx.fillText(formatDim(len, unitSystem), mx, my)
+          let cc = c; const segments = []; let segStart = c
+          while (cells.has(`${cc},${r}`) && !cells.has(`${cc},${r-1}`)) {
+            measured.add(`N:${cc},${r}`)
+            if (cells.has(`${cc+1},${r}`) && !cells.has(`${cc+1},${r-1}`) && isDeepWall(cc+1, r, 'W', 'N')) {
+              segments.push({ start: segStart, end: cc + 1 }); segStart = cc + 1
+            }
+            cc++
+          }
+          segments.push({ start: segStart, end: cc })
+          const wy = offsetY + r * cellSize - dimOff
+          for (const seg of segments) {
+            const len = seg.end - seg.start
+            if (len >= 1) drawDimLine(offsetX + seg.start * cellSize, wy, offsetX + seg.end * cellSize, wy, formatDim(len, unitSystem), false, false)
           }
         }
-        // South wall run
+        // South boundary
         if (!cells.has(`${c},${r+1}`) && !measured.has(`S:${c},${r}`)) {
-          let len = 1; let cc = c + 1
-          while (cells.has(`${cc},${r}`) && !cells.has(`${cc},${r+1}`)) { len++; measured.add(`S:${cc},${r}`); cc++ }
-          measured.add(`S:${c},${r}`)
-          if (len > 1) {
-            const mx = offsetX + (c + len / 2) * cellSize, my = offsetY + (r + 1) * cellSize + 10
-            ctx.fillText(formatDim(len, unitSystem), mx, my)
+          let cc = c; const segments = []; let segStart = c
+          while (cells.has(`${cc},${r}`) && !cells.has(`${cc},${r+1}`)) {
+            measured.add(`S:${cc},${r}`)
+            if (cells.has(`${cc+1},${r}`) && !cells.has(`${cc+1},${r+1}`) && isDeepWall(cc+1, r, 'W', 'S')) {
+              segments.push({ start: segStart, end: cc + 1 }); segStart = cc + 1
+            }
+            cc++
+          }
+          segments.push({ start: segStart, end: cc })
+          const wy = offsetY + (r + 1) * cellSize + dimOff
+          for (const seg of segments) {
+            const len = seg.end - seg.start
+            if (len >= 1) drawDimLine(offsetX + seg.start * cellSize, wy, offsetX + seg.end * cellSize, wy, formatDim(len, unitSystem), false, false)
           }
         }
-        // West wall run
+        // West boundary
         if (!cells.has(`${c-1},${r}`) && !measured.has(`W:${c},${r}`)) {
-          let len = 1; let rr = r + 1
-          while (cells.has(`${c},${rr}`) && !cells.has(`${c-1},${rr}`)) { len++; measured.add(`W:${c},${rr}`); rr++ }
-          measured.add(`W:${c},${r}`)
-          if (len > 1) {
-            ctx.save(); ctx.translate(offsetX + c * cellSize - 4, offsetY + (r + len / 2) * cellSize)
-            ctx.rotate(-Math.PI / 2); ctx.fillText(formatDim(len, unitSystem), 0, 0); ctx.restore()
+          let rr = r; const segments = []; let segStart = r
+          while (cells.has(`${c},${rr}`) && !cells.has(`${c-1},${rr}`)) {
+            measured.add(`W:${c},${rr}`)
+            if (cells.has(`${c},${rr+1}`) && !cells.has(`${c-1},${rr+1}`) && isDeepWall(c, rr+1, 'N', 'W')) {
+              segments.push({ start: segStart, end: rr + 1 }); segStart = rr + 1
+            }
+            rr++
+          }
+          segments.push({ start: segStart, end: rr })
+          const wx = offsetX + c * cellSize - dimOff
+          for (const seg of segments) {
+            const len = seg.end - seg.start
+            if (len >= 1) drawDimLine(wx, offsetY + seg.start * cellSize, wx, offsetY + seg.end * cellSize, formatDim(len, unitSystem), true, false)
           }
         }
-        // East wall run
+        // East boundary
         if (!cells.has(`${c+1},${r}`) && !measured.has(`E:${c},${r}`)) {
-          let len = 1; let rr = r + 1
-          while (cells.has(`${c},${rr}`) && !cells.has(`${c+1},${rr}`)) { len++; measured.add(`E:${c},${rr}`); rr++ }
-          measured.add(`E:${c},${r}`)
-          if (len > 1) {
-            ctx.save(); ctx.translate(offsetX + (c + 1) * cellSize + 10, offsetY + (r + len / 2) * cellSize)
-            ctx.rotate(-Math.PI / 2); ctx.fillText(formatDim(len, unitSystem), 0, 0); ctx.restore()
+          let rr = r; const segments = []; let segStart = r
+          while (cells.has(`${c},${rr}`) && !cells.has(`${c+1},${rr}`)) {
+            measured.add(`E:${c},${rr}`)
+            if (cells.has(`${c},${rr+1}`) && !cells.has(`${c+1},${rr+1}`) && isDeepWall(c, rr+1, 'N', 'E')) {
+              segments.push({ start: segStart, end: rr + 1 }); segStart = rr + 1
+            }
+            rr++
+          }
+          segments.push({ start: segStart, end: rr })
+          const wx = offsetX + (c + 1) * cellSize + dimOff
+          for (const seg of segments) {
+            const len = seg.end - seg.start
+            if (len >= 1) drawDimLine(wx, offsetY + seg.start * cellSize, wx, offsetY + seg.end * cellSize, formatDim(len, unitSystem), true, false)
+          }
+        }
+      }
+      // Internal wall run measurements — include door openings in the run (doors don't break measurement)
+      if (cellSize >= 12) {
+        const intMeasured = new Set()
+        for (const wk of (internalWalls ?? [])) {
+          const sep = wk.lastIndexOf(':')
+          const [wc, wr] = wk.slice(0, sep).split(',').map(Number)
+          const wd = wk.slice(sep + 1)
+          if (wd === 'N' || wd === 'S') {
+            const mk = `IH:${wc},${wr}:${wd}`
+            if (intMeasured.has(mk)) continue
+            let len = 1; let cc = wc + 1
+            while (hasIntWall(cc, wr, wd)) {
+              intMeasured.add(`IH:${cc},${wr}:${wd}`); len++; cc++
+            }
+            intMeasured.add(mk)
+            if (len >= 2) {
+              const isN = wd === 'N'
+              const iy = offsetY + (isN ? wr : wr + 1) * cellSize + (isN ? -dimOff * 0.5 : dimOff * 0.5)
+              drawDimLine(offsetX + wc * cellSize, iy, offsetX + (wc + len) * cellSize, iy, formatDim(len, unitSystem), false, true)
+            }
+          } else {
+            const mk = `IV:${wc},${wr}:${wd}`
+            if (intMeasured.has(mk)) continue
+            let len = 1; let rr = wr + 1
+            while (hasIntWall(wc, rr, wd)) {
+              intMeasured.add(`IV:${wc},${rr}:${wd}`); len++; rr++
+            }
+            intMeasured.add(mk)
+            if (len >= 2) {
+              const isW = wd === 'W'
+              const ix = offsetX + (isW ? wc : wc + 1) * cellSize + (isW ? -dimOff * 0.5 : dimOff * 0.5)
+              drawDimLine(ix, offsetY + wr * cellSize, ix, offsetY + (wr + len) * cellSize, formatDim(len, unitSystem), true, true)
+            }
           }
         }
       }
@@ -493,40 +695,160 @@ export default function FloorPlanPage({
       ctx.stroke()
     }
 
-    // Door openings (dashed lines — blue normal, purple selected)
+    // Door openings — scaled to actual door width from item catalogue
+    const ITEM_CAT = catalogue ?? {}
+    // Build lookup: edge key → door width in feet
+    // Match each doorOpening to the closest door item on the same wall
+    const doorWidthMap = new Map()
+    const doorItems = (items ?? []).filter(it => it.wall && ITEM_CAT[it.typeKey]?.door)
+    for (const edgeK of (doorOpenings ?? [])) {
+      const sep2 = edgeK.lastIndexOf(':')
+      const [ec, er] = edgeK.slice(0, sep2).split(',').map(Number)
+      const ed = edgeK.slice(sep2 + 1)
+      const isNS2 = ed === 'N' || ed === 'S'
+      const targetU = isNS2 ? ec + 0.5 : er + 0.5
+      const targetA = isNS2 ? er : ec
+      let best = null, bestD = Infinity
+      for (const it of doorItems) {
+        if (it.wall !== ed) continue
+        const d = Math.abs(it.wallU - targetU) + Math.abs(it.wallAnchor - targetA) * 0.5
+        if (d < bestD) { bestD = d; best = it }
+      }
+      if (best && bestD < 3) {
+        const sz = ITEM_CAT[best.typeKey].sizes?.[best.sizeIndex ?? 0] ?? ITEM_CAT[best.typeKey].sizes?.[0]
+        doorWidthMap.set(edgeK, sz?.footprint?.[0] ?? 8/3)
+      }
+    }
     const selDoor = selectedDoor
     for (const edgeKey of (doorOpenings ?? [])) {
       const sep = edgeKey.lastIndexOf(':')
       const [c, r] = edgeKey.slice(0, sep).split(',').map(Number)
       const dir = edgeKey.slice(sep + 1)
-      const x = offsetX + c * cellSize, y = offsetY + r * cellSize
       const isSel = edgeKey === selDoor
-      ctx.strokeStyle = isSel ? '#b080ff' : '#60a0ff'
-      ctx.lineWidth = isSel ? Math.max(3, cellSize * 0.15) : Math.max(2, cellSize * 0.1)
-      ctx.setLineDash(isSel ? [] : [cellSize * 0.15, cellSize * 0.1])
+      const lw = isSel ? Math.max(4, cellSize * 0.18) : Math.max(3, cellSize * 0.14)
+      // Get actual door width — fall back to 8/3ft (standard US interior)
+      const doorFt = doorWidthMap.get(edgeKey) ?? 8/3
+      const doorPx = doorFt * cellSize
+      // Edge center point in canvas coords
+      const isH = dir === 'N' || dir === 'S'
+      let cx, cy
+      if (dir === 'N') { cx = offsetX + c * cellSize + cellSize / 2; cy = offsetY + r * cellSize }
+      else if (dir === 'S') { cx = offsetX + c * cellSize + cellSize / 2; cy = offsetY + (r + 1) * cellSize }
+      else if (dir === 'W') { cx = offsetX + c * cellSize; cy = offsetY + r * cellSize + cellSize / 2 }
+      else { cx = offsetX + (c + 1) * cellSize; cy = offsetY + r * cellSize + cellSize / 2 }
+      const half = doorPx / 2
+      // White gap to erase wall line
+      ctx.strokeStyle = '#0c0c1a'
+      ctx.lineWidth = lw + 4
+      ctx.setLineDash([])
       ctx.beginPath()
-      if (dir === 'N') { ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y) }
-      if (dir === 'S') { ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize) }
-      if (dir === 'W') { ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize) }
-      if (dir === 'E') { ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize) }
+      if (isH) { ctx.moveTo(cx - half, cy); ctx.lineTo(cx + half, cy) }
+      else     { ctx.moveTo(cx, cy - half); ctx.lineTo(cx, cy + half) }
       ctx.stroke()
-      // Draw arc symbol for selected door
-      if (isSel && cellSize >= 10) {
+      // Amber frame lines — two short segments marking the door jambs
+      ctx.strokeStyle = isSel ? '#ff9000' : '#d08030'
+      ctx.lineWidth = lw
+      const jamb = Math.max(2, cellSize * 0.12) // short jamb tick
+      ctx.beginPath()
+      if (isH) {
+        ctx.moveTo(cx - half, cy - jamb); ctx.lineTo(cx - half, cy + jamb)
+        ctx.moveTo(cx + half, cy - jamb); ctx.lineTo(cx + half, cy + jamb)
+      } else {
+        ctx.moveTo(cx - jamb, cy - half); ctx.lineTo(cx + jamb, cy - half)
+        ctx.moveTo(cx - jamb, cy + half); ctx.lineTo(cx + jamb, cy + half)
+      }
+      ctx.stroke()
+      // Door swing arc — architectural standard
+      // Swing state stored as doorSwing_<key>: 0=left-in, 1=right-in, 2=left-out, 3=right-out
+      if (cellSize >= 6) {
         ctx.setLineDash([])
-        ctx.strokeStyle = '#b080ff'
-        ctx.lineWidth = 1.5
-        const cx = dir === 'W' ? x : dir === 'E' ? x + cellSize : x + cellSize / 2
-        const cy = dir === 'N' ? y : dir === 'S' ? y + cellSize : y + cellSize / 2
-        ctx.beginPath()
-        ctx.arc(cx, cy, cellSize * 0.3, 0, Math.PI, dir === 'S' || dir === 'E')
-        ctx.stroke()
+        ctx.strokeStyle = isSel ? '#ffa030' : '#c07828'
+        ctx.lineWidth = Math.max(1, cellSize * 0.05)
+        let swing = roomZoneLabels?.[`doorSwing_${edgeKey}`] ?? 0
+        // Auto-detect: if no manual preference set, pick direction that has floor space
+        if (roomZoneLabels?.[`doorSwing_${edgeKey}`] == null) {
+          // Check if "swing in" has floor — the cell the edge belongs to
+          const hasIn = cells.has(`${c},${r}`)
+          // Check if "swing out" has floor — the neighbor cell
+          const oc = dir === 'W' ? c-1 : dir === 'E' ? c+1 : c
+          const or2 = dir === 'N' ? r-1 : dir === 'S' ? r+1 : r
+          const hasOut = cells.has(`${oc},${or2}`)
+          if (!hasIn && hasOut) swing = 2  // flip to swing out
+        }
+        const hingeRight = swing === 1 || swing === 3
+        const swingOut = swing === 2 || swing === 3
+        // Detect double door (footprint width >= 4.5ft)
+        const isDouble = doorFt >= 4.5
+        const drawLeaf = (hx, hy, leafDx, leafDy, aStart, aEnd, r) => {
+          ctx.beginPath(); ctx.moveTo(hx, hy); ctx.lineTo(hx + leafDx, hy + leafDy); ctx.stroke()
+          ctx.beginPath(); ctx.arc(hx, hy, r, aStart, aEnd); ctx.stroke()
+        }
+        if (isDouble) {
+          // Double door: two half-width arcs from each jamb meeting at center
+          const leafR = half * 0.9
+          if (isH) {
+            const inY = swingOut ? -leafR : leafR  // into cell (+y for N) or away
+            const sign = dir === 'N' ? 1 : -1
+            const dy = sign * (swingOut ? -1 : 1) * leafR
+            // Left leaf: hinge at left jamb, swings toward center
+            const aS1 = dy > 0 ? 0 : -Math.PI / 2
+            const aE1 = dy > 0 ? Math.PI / 2 : 0
+            drawLeaf(cx - half, cy, 0, dy, aS1, aE1, leafR)
+            // Right leaf: hinge at right jamb, swings toward center (mirrored)
+            const aS2 = dy > 0 ? Math.PI / 2 : Math.PI
+            const aE2 = dy > 0 ? Math.PI : Math.PI * 1.5
+            drawLeaf(cx + half, cy, 0, dy, aS2, aE2, leafR)
+          } else {
+            const sign = dir === 'W' ? 1 : -1
+            const dx = sign * (swingOut ? -1 : 1) * leafR
+            const aS1 = dx > 0 ? 0 : Math.PI / 2
+            const aE1 = dx > 0 ? Math.PI / 2 : Math.PI
+            drawLeaf(cx, cy - half, dx, 0, aS1, aE1, leafR)
+            const aS2 = dx > 0 ? -Math.PI / 2 : 0
+            const aE2 = dx > 0 ? 0 : Math.PI / 2
+            drawLeaf(cx, cy + half, dx, 0, aS2, aE2, leafR)
+          }
+        } else {
+          // Single door
+          const arcR = doorPx * 0.9
+          let hx, hy, leafDx, leafDy, arcStart, arcEnd
+          if (isH) {
+            // Horizontal wall (N or S)
+            const inSign = dir === 'N' ? 1 : -1  // +y = into cell for N, -y for S
+            const dy = (swingOut ? -inSign : inSign) * arcR
+            hx = hingeRight ? cx + half : cx - half
+            hy = cy
+            leafDx = 0; leafDy = dy
+            if (!hingeRight) {
+              arcStart = dy > 0 ? 0 : -Math.PI / 2
+              arcEnd   = dy > 0 ? Math.PI / 2 : 0
+            } else {
+              arcStart = dy > 0 ? Math.PI / 2 : Math.PI
+              arcEnd   = dy > 0 ? Math.PI : Math.PI * 1.5
+            }
+          } else {
+            // Vertical wall (W or E)
+            const inSign = dir === 'W' ? 1 : -1
+            const dx = (swingOut ? -inSign : inSign) * arcR
+            hx = cx
+            hy = hingeRight ? cy + half : cy - half
+            leafDx = dx; leafDy = 0
+            if (!hingeRight) {
+              arcStart = dx > 0 ? 0 : Math.PI / 2
+              arcEnd   = dx > 0 ? Math.PI / 2 : Math.PI
+            } else {
+              arcStart = dx > 0 ? -Math.PI / 2 : 0
+              arcEnd   = dx > 0 ? 0 : Math.PI / 2
+            }
+          }
+          drawLeaf(hx, hy, leafDx, leafDy, arcStart, arcEnd, arcR)
+        }
       }
     }
     ctx.setLineDash([])
 
     // Furniture items — rotated footprints from catalogue
     if (cellSize >= 6) {
-      const ITEM_CAT = catalogue ?? {}
       for (const it of (items ?? [])) {
         if (it.stairs || it.wall || it.ceiling || it.returnStair) continue
         const def = ITEM_CAT[it.typeKey]
@@ -601,11 +923,11 @@ export default function FloorPlanPage({
         ctx.strokeRect(offsetX + c0 * cellSize, offsetY + r0 * cellSize, (c1-c0+1) * cellSize, (r1-r0+1) * cellSize)
       } else if (tool === 'shape' && activeShape && hoverInfo.col != null) {
         // Shape stamp preview
-        const shapeCells = generateShapeCells(activeShape, hoverInfo.col, hoverInfo.row, shapeSize)
+        const shapeResult = generateShapeCells(activeShape, hoverInfo.col, hoverInfo.row, shapeSize)
         ctx.fillStyle = 'rgba(100,180,255,0.3)'
         ctx.strokeStyle = '#60a0ff'
         ctx.lineWidth = 1
-        for (const [c, r] of shapeCells) {
+        for (const [c, r] of shapeResult.cells) {
           if (c >= 0 && r >= 0 && c < gridW && r < gridD) {
             ctx.fillRect(offsetX + c * cellSize + 0.5, offsetY + r * cellSize + 0.5, cellSize - 1, cellSize - 1)
           }
@@ -617,14 +939,55 @@ export default function FloorPlanPage({
       } else if (hoverInfo.edge) {
         const { col, row, dir, isBoundary } = hoverInfo.edge
         const x = offsetX + col * cellSize, y = offsetY + row * cellSize
-        ctx.strokeStyle = tool === 'door' ? (isBoundary ? '#ffa040' : '#60a0ff') : '#ffd060'
-        ctx.lineWidth = 3
-        ctx.beginPath()
-        if (dir === 'N') { ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y) }
-        if (dir === 'S') { ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize) }
-        if (dir === 'W') { ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize) }
-        if (dir === 'E') { ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize) }
-        ctx.stroke()
+        if (tool === 'door') {
+          // Door hover: show actual door width highlight + size label
+          const doorFtH = isBoundary ? 3.0 : 8/3
+          const doorPxH = doorFtH * cellSize
+          const isH = dir === 'N' || dir === 'S'
+          const ecx = x + cellSize / 2
+          const ecy = dir === 'N' ? y : dir === 'S' ? y + cellSize : y + cellSize / 2
+          const ewx = dir === 'W' ? x : dir === 'E' ? x + cellSize : x + cellSize / 2
+          const halfD = doorPxH / 2
+          // Gap highlight
+          ctx.strokeStyle = '#ffaa3080'
+          ctx.lineWidth = Math.max(6, cellSize * 0.25)
+          ctx.beginPath()
+          if (isH) { ctx.moveTo(ecx - halfD, ecy); ctx.lineTo(ecx + halfD, ecy) }
+          else { ctx.moveTo(ewx, ecy - halfD); ctx.lineTo(ewx, ecy + halfD) }
+          ctx.stroke()
+          // Jamb ticks
+          ctx.strokeStyle = '#ffaa30'
+          ctx.lineWidth = 2
+          const jt = Math.max(3, cellSize * 0.15)
+          ctx.beginPath()
+          if (isH) {
+            ctx.moveTo(ecx - halfD, ecy - jt); ctx.lineTo(ecx - halfD, ecy + jt)
+            ctx.moveTo(ecx + halfD, ecy - jt); ctx.lineTo(ecx + halfD, ecy + jt)
+          } else {
+            ctx.moveTo(ewx - jt, ecy - halfD); ctx.lineTo(ewx + jt, ecy - halfD)
+            ctx.moveTo(ewx - jt, ecy + halfD); ctx.lineTo(ewx + jt, ecy + halfD)
+          }
+          ctx.stroke()
+          // Size label
+          if (cellSize >= 10) {
+            const doorLabel = isBoundary ? `${formatDim(3.0, unitSystem)} exterior` : `${formatDim(8/3, unitSystem)} standard`
+            ctx.fillStyle = '#ffaa30'
+            ctx.font = `bold ${Math.max(9, cellSize * 0.28)}px Outfit, sans-serif`
+            ctx.textAlign = 'center'
+            if (isH) ctx.fillText(doorLabel, ecx, ecy + (dir === 'N' ? -cellSize * 0.35 : cellSize * 0.5))
+            else ctx.fillText(doorLabel, ewx + (dir === 'W' ? -cellSize * 1.2 : cellSize * 1.2), ecy)
+          }
+        } else {
+          // Wall tool hover
+          ctx.strokeStyle = '#ffd060'
+          ctx.lineWidth = 3
+          ctx.beginPath()
+          if (dir === 'N') { ctx.moveTo(x, y); ctx.lineTo(x + cellSize, y) }
+          if (dir === 'S') { ctx.moveTo(x, y + cellSize); ctx.lineTo(x + cellSize, y + cellSize) }
+          if (dir === 'W') { ctx.moveTo(x, y); ctx.lineTo(x, y + cellSize) }
+          if (dir === 'E') { ctx.moveTo(x + cellSize, y); ctx.lineTo(x + cellSize, y + cellSize) }
+          ctx.stroke()
+        }
         // Wall line preview from wallStart to hover
         if (wallStart && tool === 'walls') {
           ctx.strokeStyle = '#ffd06080'
@@ -746,7 +1109,7 @@ export default function FloorPlanPage({
     return { col, row, fx: (px / cellSize) - col, fy: (py / cellSize) - row }
   }
 
-  const getEdge = (col, row, fx, fy, lockedAxis, allowBoundary = false) => {
+  const getEdge = (col, row, fx, fy, lockedAxis, allowBoundary = false, threshold = 0.45) => {
     let edges = [
       { dir: 'N', dist: fy, axis: 'h' }, { dir: 'S', dist: 1 - fy, axis: 'h' },
       { dir: 'W', dist: fx, axis: 'v' }, { dir: 'E', dist: 1 - fx, axis: 'v' },
@@ -754,13 +1117,32 @@ export default function FloorPlanPage({
     if (lockedAxis) edges = edges.filter(e => e.axis === lockedAxis)
     if (edges.length === 0) return null
     const nearest = edges.reduce((a, b) => a.dist < b.dist ? a : b)
-    if (nearest.dist > (isMobile ? 0.65 : 0.45)) return null
+    if (nearest.dist > (isMobile ? 0.65 : threshold)) return null
     const nb = nearest.dir === 'N' ? `${col},${row-1}` : nearest.dir === 'S' ? `${col},${row+1}` :
                nearest.dir === 'W' ? `${col-1},${row}` : `${col+1},${row}`
     if (!cells.has(`${col},${row}`)) return null
     const isBoundary = !cells.has(nb)
     if (isBoundary && !allowBoundary) return null
     return { col, row, dir: nearest.dir, isBoundary }
+  }
+
+  // getDoorEdge — like getEdge but: threshold covers whole cell so click anywhere works,
+  // plus falls back to adjacent floor cell when clicking just outside boundary
+  const getDoorEdge = (col, row, fx, fy) => {
+    let edge = getEdge(col, row, fx, fy, null, true, 0.51)
+    if (!edge && !cells.has(`${col},${row}`)) {
+      // Clicked in empty space — find the nearest adjacent floor cell and use its boundary
+      const checks = [
+        { nc: col,   nr: row - 1, dir: 'S', dist: fy },
+        { nc: col,   nr: row + 1, dir: 'N', dist: 1 - fy },
+        { nc: col - 1, nr: row,   dir: 'E', dist: fx },
+        { nc: col + 1, nr: row,   dir: 'W', dist: 1 - fx },
+      ]
+      const hit = checks.filter(c => cells.has(`${c.nc},${c.nr}`))
+                        .sort((a, b) => a.dist - b.dist)[0]
+      if (hit) edge = { col: hit.nc, row: hit.nr, dir: hit.dir, isBoundary: true }
+    }
+    return edge ?? null
   }
 
   // ── Interactions ────────────────────────────────────────────────
@@ -777,23 +1159,36 @@ export default function FloorPlanPage({
 
     // No tool: check doors first, then items
     if (!tool) {
-      // Door check — runs before items so doors are always selectable
-      const doorEdge = getEdge(info.col, info.row, info.fx, info.fy, null, true)
+      // Door check — edge detection first, then proximity scan for exterior doors
+      const doorEdge = getDoorEdge(info.col, info.row, info.fx, info.fy)
       if (doorEdge) {
         const openKey = `${doorEdge.col},${doorEdge.row}:${doorEdge.dir}`
-        if (doorOpenings?.has(openKey)) {
-          setSelectedDoor(openKey); setSelectedZoneIdx(null); onSelectItem?.(null)
+        const oppD = { N: 'S', S: 'N', W: 'E', E: 'W' }[doorEdge.dir]
+        const dnc = doorEdge.dir === 'W' ? doorEdge.col-1 : doorEdge.dir === 'E' ? doorEdge.col+1 : doorEdge.col
+        const dnr = doorEdge.dir === 'N' ? doorEdge.row-1 : doorEdge.dir === 'S' ? doorEdge.row+1 : doorEdge.row
+        const altOpenKey = `${dnc},${dnr}:${oppD}`
+        const matchKey = doorOpenings?.has(openKey) ? openKey : doorOpenings?.has(altOpenKey) ? altOpenKey : null
+        if (matchKey) {
+          setSelectedDoor(matchKey); setSelectedZoneIdx(null); onSelectItem?.(null)
           return
         }
       }
-      // Adjacent cell door check
+      // Proximity check for doors the edge detector missed (exterior doors on boundary)
+      const clickX = info.col + info.fx, clickY = info.row + info.fy
+      let closestDoor = null, closestDist = 1.5
       for (const dk of (doorOpenings ?? [])) {
         const sep = dk.lastIndexOf(':')
         const [dc, dr] = dk.slice(0, sep).split(',').map(Number)
-        if (Math.abs(dc - info.col) <= 1 && Math.abs(dr - info.row) <= 1) {
-          setSelectedDoor(dk); setSelectedZoneIdx(null); onSelectItem?.(null)
-          return
-        }
+        const dd = dk.slice(sep + 1)
+        // Edge center point
+        const ecx = dd === 'W' ? dc : dd === 'E' ? dc + 1 : dc + 0.5
+        const ecy = dd === 'N' ? dr : dd === 'S' ? dr + 1 : dr + 0.5
+        const dist = Math.abs(clickX - ecx) + Math.abs(clickY - ecy)
+        if (dist < closestDist) { closestDist = dist; closestDoor = dk }
+      }
+      if (closestDoor) {
+        setSelectedDoor(closestDoor); setSelectedZoneIdx(null); onSelectItem?.(null)
+        return
       }
       setSelectedDoor(null)
 
@@ -933,10 +1328,14 @@ export default function FloorPlanPage({
         setHoverInfo({ col: startC, row: startR })
       }
       const handleShapeUp = (ev) => {
-        const shapeCells = generateShapeCells(activeShape, startC, startR, shapeSize)
-        for (const [c, r] of shapeCells) {
+        const shapeResult = generateShapeCells(activeShape, startC, startR, shapeSize)
+        for (const [c, r] of shapeResult.cells) {
           if (c >= 0 && r >= 0 && c < gridW && r < gridD && !cells.has(`${c},${r}`))
             onToggleCell(c, r)
+        }
+        // Store curve definitions for smooth 3D wall rendering
+        if (shapeResult.curves.length > 0 && onAddCurveWalls) {
+          onAddCurveWalls(shapeResult.curves)
         }
         setHoverInfo(null)
         window.removeEventListener('pointermove', handleShapeMove)
@@ -970,35 +1369,37 @@ export default function FloorPlanPage({
         }
         setWallStart(null)
       } else {
-        // First click — place single wall + start drag (desktop) or set tap start (mobile)
+        // First click — place single wall + start drag (both desktop and mobile)
         saveUndoSnapshot()
         const axis = (edge.dir === 'N' || edge.dir === 'S') ? 'h' : 'v'
         const key = `${edge.col},${edge.row}:${edge.dir}`
         const erasing = internalWalls?.has(key)
         onToggleWall(key)
-        if (isMobile) {
-          // Mobile: set start for tap-tap
-          setWallStart({ col: edge.col, row: edge.row, dir: edge.dir, axis })
-        } else {
-          // Desktop: enable drag to draw more walls along the axis
-          wallDragRef.current = { erasing, placed: new Set([key]), axis }
-        }
+        // Enable drag — lock dir + row/col for straight line, track last position for gap-fill
+        wallDragRef.current = { erasing, placed: new Set([key]), axis, dir: edge.dir, lockRow: edge.row, lockCol: edge.col, lastCol: edge.col, lastRow: edge.row }
       }
     } else if (tool === 'door') {
-      const edge = getEdge(info.col, info.row, info.fx, info.fy, null, true)
+      const edge = getDoorEdge(info.col, info.row, info.fx, info.fy)
       if (!edge) return
       saveUndoSnapshot()
-      // Check if there's already an opening here — remove it
+      // Check if there's already an opening here — check both key AND opposite direction
       const openKey = `${edge.col},${edge.row}:${edge.dir}`
+      const oppDir = { N: 'S', S: 'N', W: 'E', E: 'W' }[edge.dir]
+      const nc = edge.dir === 'W' ? edge.col-1 : edge.dir === 'E' ? edge.col+1 : edge.col
+      const nr = edge.dir === 'N' ? edge.row-1 : edge.dir === 'S' ? edge.row+1 : edge.row
+      const altKey = `${nc},${nr}:${oppDir}`
       if (doorOpenings?.has(openKey)) {
         onRemoveDoor?.(edge.col, edge.row, edge.dir)
         return
       }
+      if (doorOpenings?.has(altKey)) {
+        onRemoveDoor?.(nc, nr, oppDir)
+        return
+      }
       if (edge.isBoundary) {
-        const wallU = (edge.dir === 'N' || edge.dir === 'S') ? info.col + 0.5 : info.row + 0.5
-        onAddExteriorDoor?.(edge.dir, wallU)
+        onAddExteriorDoor?.(edge.col, edge.row, edge.dir)
       } else {
-        onAddDoor?.(info.col, info.row, edge.dir)
+        onAddDoor?.(edge.col, edge.row, edge.dir)
       }
     } else if (tool === 'stairs') {
       if (!cells.has(`${info.col},${info.row}`)) return
@@ -1119,17 +1520,45 @@ export default function FloorPlanPage({
         setHoverInfo({ col: info.col, row: info.row })
       }
     } else if (tool === 'walls' || tool === 'door') {
-      const lockedAxis = wallDragRef.current?.axis ?? null
-      const edge = getEdge(info.col, info.row, info.fx, info.fy, lockedAxis, tool === 'door')
-      setHoverInfo(edge ? { edge } : null)
-      if (wallDragRef.current && edge) {
-        const edgeAxis = (edge.dir === 'N' || edge.dir === 'S') ? 'h' : 'v'
-        if (edgeAxis !== wallDragRef.current.axis) return
-        const key = `${edge.col},${edge.row}:${edge.dir}`
-        if (wallDragRef.current.placed.has(key)) return
-        wallDragRef.current.placed.add(key)
-        if (wallDragRef.current.erasing) { if (internalWalls?.has(key)) onToggleWall(key) }
-        else { if (!internalWalls?.has(key)) onToggleWall(key) }
+      if (tool === 'door') {
+        const edge = getDoorEdge(info.col, info.row, info.fx, info.fy)
+        setHoverInfo(edge ? { edge } : null)
+      } else if (wallDragRef.current) {
+        // Dragging walls — lock to straight line, fill gaps between last and current
+        const drag = wallDragRef.current
+        const isH = drag.axis === 'h'
+        const curC = isH ? info.col : drag.lockCol
+        const curR = isH ? drag.lockRow : info.row
+        // Fill from last position to current (handles fast cursor movement)
+        const steps = isH
+          ? Array.from({ length: Math.abs(curC - drag.lastCol) + 1 }, (_, i) => [Math.min(curC, drag.lastCol) + i, curR])
+          : Array.from({ length: Math.abs(curR - drag.lastRow) + 1 }, (_, i) => [curC, Math.min(curR, drag.lastRow) + i])
+        let anyPlaced = false
+        for (const [sc, sr] of steps) {
+          const cellKey = `${sc},${sr}`
+          const nb = drag.dir === 'N' ? `${sc},${sr-1}` : drag.dir === 'S' ? `${sc},${sr+1}` :
+                     drag.dir === 'W' ? `${sc-1},${sr}` : `${sc+1},${sr}`
+          if (!cells.has(cellKey) || !cells.has(nb)) continue
+          const key = `${sc},${sr}:${drag.dir}`
+          if (drag.placed.has(key)) { anyPlaced = true; continue }
+          drag.placed.add(key)
+          anyPlaced = true
+          if (!drag.pending) drag.pending = []
+          drag.pending.push({ key, erasing: drag.erasing })
+        }
+        drag.lastCol = curC; drag.lastRow = curR
+        setHoverInfo(anyPlaced ? { edge: { col: curC, row: curR, dir: drag.dir, isBoundary: false } } : null)
+        if (drag.pending?.length && !wallDragRafRef.current) {
+          wallDragRafRef.current = requestAnimationFrame(() => {
+            wallDragRafRef.current = null
+            const pending = wallDragRef.current?.pending ?? []
+            if (wallDragRef.current) wallDragRef.current.pending = []
+            for (const { key: k } of pending) onToggleWall(k)
+          })
+        }
+      } else {
+        const edge = getEdge(info.col, info.row, info.fx, info.fy, null, false)
+        setHoverInfo(edge ? { edge } : null)
       }
     } else if (tool === 'resize') {
       if (resizeDragRef.current) {
@@ -1704,9 +2133,8 @@ export default function FloorPlanPage({
           onPointerDown={handleDown}
           onPointerMove={handleMove}
           onPointerUp={handleUp}
-          onMouseDown={handleDown}
-          onMouseMove={handleMove}
-          onMouseUp={handleUp}
+          onPointerLeave={handleUp}
+          style={{ touchAction: 'none' }}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             e.preventDefault()
@@ -1874,32 +2302,114 @@ export default function FloorPlanPage({
         )}
 
         {/* Selected door info panel */}
-        {selectedDoor && !tool && (
-          <div style={{
-            position: 'absolute', bottom: 40, left: '50%', transform: 'translateX(-50%)',
-            padding: '8px 16px', borderRadius: 10,
-            background: 'rgba(10,8,24,0.92)', backdropFilter: 'blur(8px)',
-            border: '1px solid #3a3a5a', fontFamily: 'inherit',
-            display: 'flex', alignItems: 'center', gap: 10, zIndex: 10,
-          }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: '#d0d0f0' }}>Opening</span>
-            <span style={{ fontSize: 10, color: '#8080a0' }}>{selectedDoor.split(':')[1]}</span>
-            {['frameless', 'framed', 'arched'].map(style => (
-              <button key={style} onClick={() => onSetDoorStyle?.(selectedDoor, style)}
-                style={{ padding: '3px 8px', borderRadius: 4, border: '1px solid #3a3a5a', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit',
-                  background: '#1a1a30', color: '#a0a0c0', textTransform: 'capitalize',
-                }}>{style}</button>
-            ))}
-            <button onClick={() => {
-              const dk = selectedDoor
-              const sep = dk.lastIndexOf(':')
-              const [c, r] = dk.slice(0, sep).split(',').map(Number)
-              onRemoveDoor?.(c, r, dk.slice(sep + 1))
-              setSelectedDoor(null)
-            }}
-              style={{ padding: '3px 8px', borderRadius: 4, border: '1px solid #5a2a2a', background: '#2a1515', color: '#ff6060', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>✕</button>
-          </div>
-        )}
+        {selectedDoor && !tool && (() => {
+          const dk = selectedDoor
+          const dkSep = dk.lastIndexOf(':')
+          const [dkC, dkR] = dk.slice(0, dkSep).split(',').map(Number)
+          const dkDir = dk.slice(dkSep + 1)
+          const isNS = dkDir === 'N' || dkDir === 'S'
+          const matchU = isNS ? dkC + 0.5 : dkR + 0.5
+          const matchA = isNS ? dkR : dkC
+          const DCAT = catalogue ?? {}
+          // Find matching door item — try wallU match only (ignore wallAnchor for old doors)
+          let doorItem = null, bestDist = Infinity
+          for (const it of (items ?? [])) {
+            if (!it.wall || it.wall !== dkDir) continue
+            const def = DCAT[it.typeKey]
+            if (!def?.door) continue
+            const dist = Math.abs(it.wallU - matchU)
+            if (dist < bestDist && dist < 0.6) { bestDist = dist; doorItem = it }
+          }
+          const isBoundaryDoor = !cells.has(`${dkC + (dkDir === 'E' ? 1 : dkDir === 'W' ? -1 : 0)},${dkR + (dkDir === 'S' ? 1 : dkDir === 'N' ? -1 : 0)}`)
+          const doorType = isBoundaryDoor ? 'entryway_door' : 'door'
+          const def = doorItem ? DCAT[doorItem.typeKey] : DCAT[doorType]
+          const isExterior = isBoundaryDoor
+          const sizes = def?.sizes ?? []
+          const curIdx = doorItem?.sizeIndex ?? (isBoundaryDoor ? 0 : 1)
+          const curSize = sizes[curIdx]
+          const wallLabel = { N: 'North', S: 'South', E: 'East', W: 'West' }[dkDir]
+          // Fix item on click: if no item matched, create one with correct wallAnchor
+          const ensureItem = (sizeIdx) => {
+            if (doorItem) {
+              // Fix wallAnchor if wrong, then resize
+              if (doorItem.wallAnchor !== matchA) {
+                // Can't easily fix in place, so just resize
+              }
+              onResizeItem?.(doorItem.id, sizeIdx)
+            } else {
+              // Create missing door item
+              onAddDoor?.(dkC, dkR, dkDir)
+              // Then resize the newly created item
+              setTimeout(() => {
+                const newest = (items ?? []).filter(it => it.wall === dkDir && DCAT[it.typeKey]?.door)
+                  .sort((a, b) => b.id - a.id)[0]
+                if (newest) onResizeItem?.(newest.id, sizeIdx)
+              }, 100)
+            }
+          }
+          return (
+            <div style={{
+              position: 'absolute', bottom: 40, left: '50%', transform: 'translateX(-50%)',
+              padding: '8px 16px', borderRadius: 10,
+              background: 'rgba(10,8,24,0.92)', backdropFilter: 'blur(8px)',
+              border: '1px solid #3a3a5a', fontFamily: 'inherit',
+              display: 'flex', alignItems: 'center', gap: 10, zIndex: 10, flexWrap: 'wrap',
+            }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: '#d0d0f0' }}>{isExterior ? 'Exterior' : 'Interior'} Door</span>
+              <span style={{ fontSize: 10, color: '#7070a0' }}>{wallLabel} wall</span>
+              {curSize && <span style={{ fontSize: 10, color: '#a0a0c0' }}>{curSize.label}</span>}
+              {sizes.length > 1 && (
+                <div style={{ display: 'flex', gap: 2 }}>
+                  {sizes.map((s, i) => (
+                    <button key={i} onClick={() => ensureItem(i)}
+                      style={{
+                        padding: '3px 8px', borderRadius: 4, border: '1px solid #3a3a5a',
+                        background: i === curIdx ? '#2a3a2a' : '#1a1a30',
+                        color: i === curIdx ? '#60d888' : '#7070a0',
+                        fontSize: 10, cursor: 'pointer', fontFamily: 'inherit',
+                        fontWeight: i === curIdx ? 700 : 400,
+                      }}>{s.label}</button>
+                  ))}
+                </div>
+              )}
+              {/* Swing direction: cycles through 4 states */}
+              {(() => {
+                const curSwing = roomZoneLabels?.[`doorSwing_${dk}`] ?? 0
+                const labels = ['← In', '→ In', '← Out', '→ Out']
+                const tips = ['Left hinge, swings in', 'Right hinge, swings in', 'Left hinge, swings out', 'Right hinge, swings out']
+                const nextSwing = (curSwing + 1) % 4
+                return (
+                  <button onClick={() => onSetDoorStyle?.(dk, nextSwing, 'doorSwing')}
+                    title={tips[curSwing]}
+                    style={{ padding: '3px 10px', borderRadius: 4, border: '1px solid #3a4a5a', background: '#1a2a30', color: '#70b0d0', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>
+                    ↻ Swing: {labels[curSwing]}
+                  </button>
+                )
+              })()}
+              {/* Nudge door along wall */}
+              {(() => {
+                const nudge = (delta) => {
+                  const nc = isNS ? dkC + delta : dkC
+                  const nr = isNS ? dkR : dkR + delta
+                  onMoveDoor?.(dkC, dkR, dkDir, nc, nr)
+                  setSelectedDoor(`${nc},${nr}:${dkDir}`)
+                }
+                const nudgeStyle = { padding: '3px 8px', borderRadius: 4, border: '1px solid #3a3a5a', background: '#1a1a30', color: '#a0a0c0', fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' }
+                return (
+                  <div style={{ display: 'flex', gap: 2 }}>
+                    <button onClick={() => nudge(-1)} style={nudgeStyle} title={isNS ? 'Move left' : 'Move up'}>{isNS ? '←' : '↑'}</button>
+                    <button onClick={() => nudge(1)} style={nudgeStyle} title={isNS ? 'Move right' : 'Move down'}>{isNS ? '→' : '↓'}</button>
+                  </div>
+                )
+              })()}
+              <button onClick={() => {
+                onRemoveDoor?.(dkC, dkR, dkDir)
+                setSelectedDoor(null)
+              }}
+                style={{ padding: '3px 8px', borderRadius: 4, border: '1px solid #5a2a2a', background: '#2a1515', color: '#ff6060', fontSize: 10, cursor: 'pointer', fontFamily: 'inherit' }}>✕ Remove</button>
+            </div>
+          )
+        })()}
 
         {/* Selected item info panel */}
         {selectedId != null && !tool && (() => {

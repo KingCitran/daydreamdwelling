@@ -68,15 +68,15 @@ export default function useShopProducts() {
   useEffect(() => {
     supabase
       .from('products')
-      .select('*, seller_id, model_3d_status, model_3d_storage_path, scale_multiplier, orientation_offset_deg, product_sizes(*), product_swatches(*), product_images(storage_path,is_primary,sort_order)')
+      .select('*, seller_id, model_3d_status, model_3d_storage_path, scale_multiplier, orientation_offset_deg, product_sizes(*), product_swatches(*), product_images(storage_path,is_primary,sort_order), profiles!products_seller_id_fkey(store_name, display_name)')
       .eq('is_active', true)
       .then(({ data }) => {
         if (!data) return
         const map = {}
         for (const p of data) {
-          // Always key by UUID so seller products appear alongside (not replacing) static entries.
-          // Store _typeKey so geometry can be inherited from the matching static entry.
-          map[p.id] = { ...mapLiveProduct(p), _typeKey: p.type_key || null }
+          const mapped = mapLiveProduct(p)
+          mapped._sellerStore = p.profiles?.store_name || p.profiles?.display_name || null
+          map[p.id] = { ...mapped, _typeKey: p.type_key || null }
         }
         setLiveMap(map)
       })
@@ -88,9 +88,29 @@ export default function useShopProducts() {
     for (const [uuid, live] of Object.entries(liveMap)) {
       // Inherit 3D geometry from the matching static entry (via type_key), then overlay live data
       const staticBase = live._typeKey ? (ITEM_CATALOGUE[live._typeKey] ?? {}) : {}
-      merged[uuid] = {
+      const enriched = {
         ...staticBase,
         ...Object.fromEntries(Object.entries(live).filter(([, v]) => v !== undefined)),
+      }
+      // When live sizes lack footprint/height (DB columns are null), inherit from the
+      // static catalogue entry so items keep their correct 3D dimensions.
+      if (enriched.sizes && staticBase.sizes) {
+        enriched.sizes = enriched.sizes.map((s, i) => {
+          const base = staticBase.sizes[Math.min(i, staticBase.sizes.length - 1)] ?? {}
+          return {
+            ...base,
+            ...Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined)),
+          }
+        })
+      }
+      if (live._typeKey && ITEM_CATALOGUE[live._typeKey]) {
+        // Replace the static entry in-place so placed items (keyed by string)
+        // still render, but now carry _sellerId for checkout/shipping.
+        // Don't also add under UUID — avoids shop duplicates.
+        merged[live._typeKey] = enriched
+      } else {
+        // No matching static entry — this is a pure DB product, key by UUID.
+        merged[uuid] = enriched
       }
     }
     return merged

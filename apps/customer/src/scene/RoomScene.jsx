@@ -228,7 +228,7 @@ const SEMI_MOOD    = { hemiI: 0.58, skyColor: '#d8eeff', groundColor: '#90a870',
 export default function RoomScene({
   targetRotation, cells, gridW, gridD, wallHeight,
   floorColor, floorTexture, floorOverrides, wallColor, wallTexture, wallFinish, wallOverrides,
-  paintMode, onClickCell, onClickWall, internalWalls, wallDrawMode, onToggleWallEdge,
+  paintMode, onClickCell, onClickWall, internalWalls, doorOpenings, curveWalls, wallDrawMode, onToggleWallEdge,
   items, selectedId, onSelectItem, onMoveItem, onMoveWallItem, onDoubleClickItem,
   onDragStart, onDragEnd,
   zoomRef, screenshotRef, showMeasurements, showGrid,
@@ -352,6 +352,7 @@ export default function RoomScene({
           floorOverrides={floorOverrides}
           showGrid={showGrid}
           floorCutouts={floorCutouts}
+          curveWalls={curveWalls}
           onClickFloor={wallDrawMode ? (e) => {
             // Detect nearest cell edge from click position
             const ry = currentRY.current
@@ -391,6 +392,8 @@ export default function RoomScene({
           paintMode={paintMode}
           onClickWall={onClickWall}
           internalWalls={internalWalls}
+          doorOpenings={doorOpenings}
+          curveWalls={curveWalls}
         />
         <Items
           items={items}

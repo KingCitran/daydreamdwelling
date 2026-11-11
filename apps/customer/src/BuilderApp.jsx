@@ -100,7 +100,76 @@ function loadSaved() {
     const raw = localStorage.getItem('room-builder-v1')
     if (!raw) return null
     const data = JSON.parse(raw)
-    return data.version === 1 ? data : null
+    if (data.version !== 1) return null
+
+    const doorItems = (data.items ?? []).filter(it => it.wall && ITEM_CATALOGUE[it.typeKey]?.door)
+
+    // ── Migration 1: regenerate doorOpenings from internalWalls when missing ────
+    // Old rooms had door items placed without tracking doorOpenings.
+    // Match each door item against internalWalls to find the correct cell coord.
+    if (doorItems.length > 0 && (!data.doorOpenings || data.doorOpenings.length === 0)) {
+      const iw = Array.isArray(data.internalWalls) ? data.internalWalls : []
+      const cells = new Set(Array.isArray(data.cells) ? data.cells : [])
+      const generated = []
+      for (const it of doorItems) {
+        const isNS = it.wall === 'N' || it.wall === 'S'
+        let found = false
+        // Search internalWalls for a wall segment at the same U position and direction
+        for (const dk of iw) {
+          const sep = dk.lastIndexOf(':')
+          const [c, r] = dk.slice(0, sep).split(',').map(Number)
+          const d = dk.slice(sep + 1)
+          if (d !== it.wall) continue
+          const keyU = isNS ? c + 0.5 : r + 0.5
+          if (Math.abs(it.wallU - keyU) < 0.6) {
+            generated.push(dk)
+            it.wallAnchor = isNS ? r : c  // fix wallAnchor while we're here
+            found = true
+            break
+          }
+        }
+        // Fallback: boundary wall — scan cells for the wall at this U position
+        if (!found) {
+          const uCol = isNS ? Math.round(it.wallU - 0.5) : null
+          const uRow = !isNS ? Math.round(it.wallU - 0.5) : null
+          for (const ck of cells) {
+            const [c, r] = ck.split(',').map(Number)
+            if (it.wall === 'N' && c === uCol && !cells.has(`${c},${r-1}`)) {
+              generated.push(`${c},${r}:N`); it.wallAnchor = r; break
+            } else if (it.wall === 'S' && c === uCol && !cells.has(`${c},${r+1}`)) {
+              generated.push(`${c},${r}:S`); it.wallAnchor = r; break
+            } else if (it.wall === 'W' && r === uRow && !cells.has(`${c-1},${r}`)) {
+              generated.push(`${c},${r}:W`); it.wallAnchor = c; break
+            } else if (it.wall === 'E' && r === uRow && !cells.has(`${c+1},${r}`)) {
+              generated.push(`${c},${r}:E`); it.wallAnchor = c; break
+            }
+          }
+        }
+      }
+      if (generated.length > 0) data.doorOpenings = generated
+    }
+
+    // ── Migration 2: fix wallAnchor: 0 items using existing doorOpenings ────────
+    if (doorItems.length > 0 && data.doorOpenings?.length > 0) {
+      const openings = Array.isArray(data.doorOpenings) ? data.doorOpenings : []
+      for (const it of doorItems) {
+        if (it.wallAnchor !== 0) continue
+        const isNS = it.wall === 'N' || it.wall === 'S'
+        for (const dk of openings) {
+          const sep = dk.lastIndexOf(':')
+          const dir = dk.slice(sep + 1)
+          if (dir !== it.wall) continue
+          const [dc, dr] = dk.slice(0, sep).split(',').map(Number)
+          const expectedU = isNS ? dc + 0.5 : dr + 0.5
+          if (Math.abs(it.wallU - expectedU) < 0.6) {
+            it.wallAnchor = isNS ? dr : dc
+            break
+          }
+        }
+      }
+    }
+
+    return data
   } catch { return null }
 }
 
@@ -288,10 +357,14 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
   const [doorOpenings, setDoorOpenings] = useState(() => {
     if (initSave?.doorOpenings) return safeSet(initSave.doorOpenings)
     return new Set()
-  })  // null = show all, number = specific zone
+  })
   const [internalWalls, setInternalWalls] = useState(() => {
     if (initSave?.internalWalls) return safeSet(initSave.internalWalls)
     return new Set()
+  })
+  const [curveWalls, setCurveWalls] = useState(() => {
+    if (initSave?.curveWalls) return initSave.curveWalls
+    return []
   })
   const [bgColor,    setBgColor]    = useState(initSave?.bgColor    ?? '#1a1a2e')
   const [lightMood,  setLightMood]  = useState(initSave?.lightMood  ?? 'day')
@@ -425,8 +498,10 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
   const { importRef, exportRoom, importRoom } = usePersistence({
     gridW, gridD, wallHeight, cells, items, cart, floorColor, floorTexture, wallColor, wallTexture, wallFinish, bgColor, musicStation, lightMood, moonId, roomNames,
     allRooms, currentRoomId,
+    internalWalls, doorOpenings, curveWalls,
     nextItemIdRef,
     setGridW, setGridD, setCells, setItems, setCart, setFloorColor, setFloorTexture, setWallColor, setWallTexture, setWallFinish, setSelectedId,
+    setInternalWalls, setDoorOpenings,
   })
 
   // Auto-save current project every 3 seconds when data changes
@@ -447,7 +522,7 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
     moveItem, moveCeilingItem, adjustDropLength,
     moveWallItem, changeItemWall, swapWallFace,
     rotateItem, rotateItemBy, resizeItem, recolorItem,
-    setPaneConfig, adjustWindowSize,
+    setPaneConfig, adjustWindowSize, setOpeningStyle,
     toggleOwned, toggleLocked, deleteItem, updateStairConfig,
   } = useItemActions({
     items, setItems,
@@ -527,6 +602,38 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
     setGridW(data.gridW); setGridD(data.gridD)
     if (data.wallHeight) setWallHeight(data.wallHeight)
     setCells(safeSet(data.cells))
+    // Only set internalWalls if cloud has non-empty data (avoid wiping local state with [])
+    const cloudIW = data.internalWalls ? safeSet(data.internalWalls) : null
+    if (cloudIW && cloudIW.size > 0) setInternalWalls(cloudIW)
+    // Restore doorOpenings — regenerate via internalWalls when missing (handles old wallAnchor:0 items)
+    {
+      const cloudDO = data.doorOpenings ? safeSet(data.doorOpenings) : null
+      if (cloudDO && cloudDO.size > 0) {
+        setDoorOpenings(cloudDO)
+      } else {
+        const iw = data.internalWalls ?? []
+        const loadedCells = safeSet(data.cells)
+        const generated = new Set()
+        for (const it of (data.items ?? [])) {
+          if (!it.wall || !ITEM_CATALOGUE[it.typeKey]?.door) continue
+          const isNS = it.wall === 'N' || it.wall === 'S'
+          let found = false
+          for (const dk of iw) {
+            const sep = dk.lastIndexOf(':')
+            const [c, r] = dk.slice(0, sep).split(',').map(Number)
+            if (dk.slice(sep + 1) !== it.wall) continue
+            const keyU = isNS ? c + 0.5 : r + 0.5
+            if (Math.abs(it.wallU - keyU) < 0.6) { generated.add(dk); found = true; break }
+          }
+          if (!found && it.wallAnchor != null && it.wallAnchor !== 0) {
+            const col = isNS ? Math.round(it.wallU - 0.5) : it.wallAnchor
+            const row = isNS ? it.wallAnchor : Math.round(it.wallU - 0.5)
+            if (loadedCells.has(`${col},${row}`)) generated.add(`${col},${row}:${it.wall}`)
+          }
+        }
+        if (generated.size > 0) setDoorOpenings(generated)
+      }
+    }
     setItems((data.items ?? []).map((it, i) => it.id != null ? it : { ...it, id: i + 1 }))
     setCart(data.cart ?? [])
     if (data.floorColor) setFloorColor(data.floorColor)
@@ -554,17 +661,79 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
 
   // ── Admin room load — same as handleLoadRoom but auto-triggered ──
   const adminLoaded = useRef(false)
+  const adminCloudLoadDone = useRef(false)
+  // Set to true when the user explicitly loads a template/room — cancels any in-flight cloud fetch
+  const cloudLoadOverriddenRef = useRef(false)
   useEffect(() => {
     if (!adminRoomId || adminLoaded.current || !user) return
     adminLoaded.current = true
     ;(async () => {
       try {
         const { data, error, name } = await cloudSave.loadRoom(adminRoomId)
+        // User loaded a building template / saved room while fetch was in-flight — discard cloud data
+        if (cloudLoadOverriddenRef.current) return
         if (error || !data) return
         setAdminRoomName(name || 'Untitled Room')
         setGridW(data.gridW); setGridD(data.gridD)
         if (data.wallHeight) setWallHeight(data.wallHeight)
-        setCells(safeSet(data.cells))
+        const cloudCells = safeSet(data.cells)
+        setCells(cloudCells)
+
+        // ── doorOpenings + internalWalls: smart restore ───────────────
+        // 1. Determine which doorOpenings to use
+        const cloudDO = data.doorOpenings ? safeSet(data.doorOpenings) : null
+        let finalDO = null
+        if (cloudDO && cloudDO.size > 0) {
+          finalDO = cloudDO
+        } else {
+          // Recover doorOpenings from internalWalls + cells (handles old wallAnchor:0 items)
+          const iw = data.internalWalls ?? []
+          const generated = new Set()
+          for (const it of (data.items ?? [])) {
+            if (!it.wall || !ITEM_CATALOGUE[it.typeKey]?.door) continue
+            const isNS = it.wall === 'N' || it.wall === 'S'
+            let found = false
+            for (const dk of iw) {
+              const sep = dk.lastIndexOf(':')
+              const [c, r] = dk.slice(0, sep).split(',').map(Number)
+              if (dk.slice(sep + 1) !== it.wall) continue
+              const keyU = isNS ? c + 0.5 : r + 0.5
+              if (Math.abs(it.wallU - keyU) < 0.6) { generated.add(dk); found = true; break }
+            }
+            if (!found && it.wallAnchor != null && it.wallAnchor !== 0) {
+              const col = isNS ? Math.round(it.wallU - 0.5) : it.wallAnchor
+              const row = isNS ? it.wallAnchor : Math.round(it.wallU - 0.5)
+              if (cloudCells.has(`${col},${row}`)) generated.add(`${col},${row}:${it.wall}`)
+            }
+          }
+          if (generated.size > 0) finalDO = generated
+        }
+        if (finalDO) setDoorOpenings(finalDO)
+        // else: keep existing state (don't wipe — user may have placed local doors)
+
+        // 2. Build internalWalls, ensuring interior door walls are present
+        const cloudIW = data.internalWalls ? safeSet(data.internalWalls) : null
+        // Start from cloud walls (or empty set if cloud has nothing)
+        const finalIW = cloudIW ? new Set(cloudIW) : null
+        // Inject any interior door wall keys that are missing
+        const doToCheck = finalDO
+        if (doToCheck) {
+          const iwTarget = finalIW ?? new Set()
+          for (const dk of doToCheck) {
+            const sep = dk.lastIndexOf(':')
+            const [c, r] = dk.slice(0, sep).split(',').map(Number)
+            const dir = dk.slice(sep + 1)
+            const nc = dir === 'W' ? c-1 : dir === 'E' ? c+1 : c
+            const nr = dir === 'N' ? r-1 : dir === 'S' ? r+1 : r
+            // Only add if both cells exist (interior wall)
+            if (cloudCells.has(`${c},${r}`) && cloudCells.has(`${nc},${nr}`)) iwTarget.add(dk)
+          }
+          setInternalWalls(iwTarget)
+        } else if (finalIW && finalIW.size > 0) {
+          setInternalWalls(finalIW)
+        }
+        // else (no cloud walls AND no doors): keep existing state
+
         setItems((data.items ?? []).map((it, i) => it.id != null ? it : { ...it, id: i + 1 }))
         setCart(data.cart ?? [])
         if (data.floorColor) setFloorColor(data.floorColor)
@@ -587,9 +756,27 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
         if (data.items?.length > 0) nextItemIdRef.current = Math.max(...data.items.map(it => it.id ?? 0)) + 1
         setSelectedId(null)
         setCloudRoomId(adminRoomId)
+        adminCloudLoadDone.current = true
       } catch (e) { /* fail silently — builder stays on default room */ }
     })()
   }, [adminRoomId, user, cloudSave])
+
+  // ── Admin auto-save: push changes to cloud 5s after last state change ──
+  // Ensures doors/items placed locally survive a hard reload without manual save.
+  const adminAutoSaveTimerRef = useRef(null)
+  const adminAutoSaveUpdateRef = useRef(null)
+  useEffect(() => { adminAutoSaveUpdateRef.current = cloudSave.updateRoom })
+  useEffect(() => {
+    if (!adminRoomId || !adminCloudLoadDone.current) return
+    if (adminAutoSaveTimerRef.current) clearTimeout(adminAutoSaveTimerRef.current)
+    adminAutoSaveTimerRef.current = setTimeout(() => {
+      if (adminAutoSaveUpdateRef.current && adminRoomId) {
+        adminAutoSaveUpdateRef.current(adminRoomId, adminRoomName || 'My Room').catch(() => {})
+      }
+    }, 5000)
+  }, [items, doorOpenings, internalWalls, cells, gridW, gridD, wallHeight,
+      floorColor, floorTexture, wallColor, wallTexture, wallFinish, bgColor,
+      adminRoomId, adminRoomName]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Auto-save: capture thumbnail + save, then continue queue ──
   const autoSaveTriggered = useRef(false)
@@ -697,40 +884,39 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
     const key = `${col},${row}`
     setCells(prev => {
       const next = new Set(prev)
-      next.has(key) ? next.delete(key) : next.add(key)
+      const removing = next.has(key)
+      removing ? next.delete(key) : next.add(key)
+      // When removing a cell, clean up its orphaned walls and door openings inline
+      if (removing) {
+        const cleanEdges = (setter) => setter(edges => {
+          let changed = false
+          const cleaned = new Set(edges)
+          for (const edgeKey of cleaned) {
+            const sep = edgeKey.lastIndexOf(':')
+            if (edgeKey.slice(0, sep) === key) { cleaned.delete(edgeKey); changed = true }
+          }
+          return changed ? cleaned : edges
+        })
+        cleanEdges(setInternalWalls)
+        cleanEdges(setDoorOpenings)
+      }
       return next
     })
-  }, [])
+  }, [setInternalWalls, setDoorOpenings])
 
-  // Clean up orphaned internal walls and door openings when cells are deleted
+  // Re-anchor wall items (windows, exterior doors) when grid shape changes.
+  // SKIP items placed via floor plan door tool — their anchors are set correctly at creation.
+  const cellsInitRef = useRef(false)
   useEffect(() => {
-    setInternalWalls(prev => {
-      let changed = false
-      const next = new Set(prev)
-      for (const edgeKey of next) {
-        const sep = edgeKey.lastIndexOf(':')
-        const cellKey = edgeKey.slice(0, sep)
-        if (!cells.has(cellKey)) { next.delete(edgeKey); changed = true }
-      }
-      return changed ? next : prev
-    })
-    setDoorOpenings(prev => {
-      let changed = false
-      const next = new Set(prev)
-      for (const edgeKey of next) {
-        const sep = edgeKey.lastIndexOf(':')
-        const cellKey = edgeKey.slice(0, sep)
-        if (!cells.has(cellKey)) { next.delete(edgeKey); changed = true }
-      }
-      return changed ? next : prev
-    })
-  }, [cells])
-
-  useEffect(() => {
+    // Skip on initial mount + cloud load — only run on user-driven cell changes
+    if (!cellsInitRef.current) { cellsInitRef.current = true; return }
     setItems(prev => {
       let changed = false
       const next = prev.map(item => {
         if (!item.wall) return item
+        const def = ITEM_CATALOGUE[item.typeKey]
+        // Skip floor-plan-placed doors — their wallAnchor is authoritative
+        if (def?.door) return item
         const faces = getParallelWallFaces(item.wall, item.wallU, cells, gridW, gridD)
         if (faces.length === 0) return item
         if (item.wallAnchor !== undefined && !faces.includes(item.wallAnchor)) {
@@ -1082,6 +1268,10 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
         <FloorPlanPage
           gridW={gridW} gridD={gridD} cells={cells}
           internalWalls={internalWalls} doorOpenings={doorOpenings} items={items}
+          onAddCurveWalls={(newCurves) => {
+            setCurveWalls(prev => [...prev, ...newCurves.map((c, i) => ({ ...c, id: `curve_${Date.now()}_${i}` }))])
+          }}
+          curveWalls={curveWalls}
           floorColor={floorColor} wallColor={wallColor}
           onToggleCell={toggleCell}
           onRestoreSnapshot={(snap) => {
@@ -1089,17 +1279,21 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
             setInternalWalls(snap.internalWalls)
             setDoorOpenings(snap.doorOpenings)
           }}
-          onAddExteriorDoor={(wall, wallU) => {
-            // Place an entryway door on a boundary wall
-            const wallLen = (wall === 'N' || wall === 'S') ? gridW : gridD
+          onAddExteriorDoor={(col, row, dir) => {
+            // Place an entryway door on a boundary wall + mark as opening
+            const key = `${col},${row}:${dir}`
+            setDoorOpenings(prev => { const next = new Set(prev); next.add(key); return next })
+            const isNS = dir === 'N' || dir === 'S'
+            const wallU = isNS ? col + 0.5 : row + 0.5
+            const wallAnchor = isNS ? row : col
             setItems(prev => [...prev, {
               id: nextItemIdRef.current++, typeKey: 'entryway_door',
               sizeIndex: 0, swatchIndex: 0,
               col: 0, row: 0, rotation: 0, layer: 0,
               owned: false, locked: true,
-              wall, wallU: wallU ?? wallLen / 2, wallH: 3.5, wallAnchor: 0,
+              wall: dir, wallU, wallH: 3.5, wallAnchor,
             }])
-            showWispy('Exterior door placed on ' + ({ N: 'north', S: 'south', E: 'east', W: 'west' }[wall]) + ' wall.')
+            showWispy('Exterior door placed on ' + ({ N: 'north', S: 'south', E: 'east', W: 'west' }[dir]) + ' wall.')
           }}
           onToggleWall={(edgeKey) => {
             setInternalWalls(prev => {
@@ -1177,35 +1371,70 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
             showWispy('Stairs removed.')
           }}
           onAddDoor={(col, row, dir) => {
-            // Add door opening — keeps zones separate but renders as opening in 3D
+            // Add door opening — wall for zone separation, door item for 3D rendering
             const key = `${col},${row}:${dir}`
-            // Remove from walls, add to doorOpenings
-            setInternalWalls(prev => {
-              const next = new Set(prev)
-              next.delete(key)
-              const opp = { N: 'S', S: 'N', W: 'E', E: 'W' }
-              const nc = dir === 'W' ? col-1 : dir === 'E' ? col+1 : col
-              const nr = dir === 'N' ? row-1 : dir === 'S' ? row+1 : row
-              next.delete(`${nc},${nr}:${opp[dir]}`)
-              return next
-            })
-            setDoorOpenings(prev => {
-              const next = new Set(prev)
-              next.add(key)
-              return next
-            })
-            showWispy('Door opening placed — rooms stay separate for editing.')
+            // Add wall (keeps zones separate in floor plan)
+            setInternalWalls(prev => { const next = new Set(prev); next.add(key); return next })
+            setDoorOpenings(prev => { const next = new Set(prev); next.add(key); return next })
+            // Place a door item at this wall position for 3D rendering
+            const isNS = dir === 'N' || dir === 'S'
+            const wallAnchor = isNS ? row : col
+            const wallU = isNS ? col + 0.5 : row + 0.5
+            setItems(prev => [...prev, {
+              id: nextItemIdRef.current++,
+              typeKey: 'door', sizeIndex: 1, swatchIndex: 0,
+              col: 0, row: 0, rotation: 0, layer: 0,
+              owned: false, locked: false,
+              wall: dir, wallU, wallH: 3.335, wallAnchor,
+            }])
+            showWispy('Door placed — rooms stay separate for editing.')
           }}
           onRemoveDoor={(col, row, dir) => {
             const key = `${col},${row}:${dir}`
-            setDoorOpenings(prev => { const next = new Set(prev); next.delete(key); return next })
-            setInternalWalls(prev => { const next = new Set(prev); next.add(key); return next })
+            // Also compute opposite key (e.g., "3,5:N" ↔ "3,4:S")
+            const opp = { N: 'S', S: 'N', W: 'E', E: 'W' }[dir]
+            const nc = dir === 'W' ? col-1 : dir === 'E' ? col+1 : col
+            const nr = dir === 'N' ? row-1 : dir === 'S' ? row+1 : row
+            const altKey = `${nc},${nr}:${opp}`
+            setDoorOpenings(prev => { const next = new Set(prev); next.delete(key); next.delete(altKey); return next })
+            setInternalWalls(prev => { const next = new Set(prev); next.delete(key); next.delete(altKey); return next })
+            // Remove the matching door item (interior or exterior)
+            const isNS = dir === 'N' || dir === 'S'
+            const wallAnchor = isNS ? row : col
+            const wallU = isNS ? col + 0.5 : row + 0.5
+            setItems(prev => prev.filter(it => !(
+              it.wall === dir &&
+              it.wallAnchor === wallAnchor &&
+              Math.abs(it.wallU - wallU) < 0.6 &&
+              ITEM_CATALOGUE[it.typeKey]?.door
+            )))
             showWispy('Opening removed — wall restored.')
           }}
-          onSetDoorStyle={(doorKey, style) => {
-            // Store door opening styles (for future 3D rendering)
-            setRoomNamesState(prev => ({ ...prev, [`doorStyle_${doorKey}`]: style }))
-            showWispy(`Opening style: ${style}`)
+          onMoveDoor={(oldCol, oldRow, dir, newCol, newRow) => {
+            const oldKey = `${oldCol},${oldRow}:${dir}`
+            const newKey = `${newCol},${newRow}:${dir}`
+            // Move doorOpenings entry
+            setDoorOpenings(prev => { const next = new Set(prev); next.delete(oldKey); next.add(newKey); return next })
+            // Move internalWalls entry (if interior)
+            setInternalWalls(prev => { const next = new Set(prev); if (next.has(oldKey)) { next.delete(oldKey); next.add(newKey) } return next })
+            // Update matching door item position
+            const isNS = dir === 'N' || dir === 'S'
+            const oldU = isNS ? oldCol + 0.5 : oldRow + 0.5
+            const newU = isNS ? newCol + 0.5 : newRow + 0.5
+            const oldA = isNS ? oldRow : oldCol
+            const newA = isNS ? newRow : newCol
+            setItems(prev => prev.map(it => {
+              if (!it.wall || it.wall !== dir) return it
+              const def = ITEM_CATALOGUE[it.typeKey]
+              if (!def?.door) return it
+              if (Math.abs(it.wallU - oldU) < 0.6 && Math.abs(it.wallAnchor - oldA) < 3) {
+                return { ...it, wallU: newU, wallAnchor: newA }
+              }
+              return it
+            }))
+          }}
+          onSetDoorStyle={(doorKey, value, prefix = 'doorStyle') => {
+            setRoomNamesState(prev => ({ ...prev, [`${prefix}_${doorKey}`]: value }))
           }}
           onAddFloor={(direction, count = 1, copyMode = 'shape') => {
             const currentSnapshot = {
@@ -1311,7 +1540,10 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
             setItems(prev => [...prev, ...newItems])
           }}
           onLoadBuilding={(building) => {
-            // Load a complete building — REPLACES all existing rooms
+            // Load a complete building — REPLACES all existing rooms.
+            // Cancel any in-flight admin cloud load so it doesn't overwrite us.
+            cloudLoadOverriddenRef.current = true
+            adminCloudLoadDone.current = true  // allow auto-save to persist this template
             const floors = building.floors
             const palette = ['#cec5b8','#b8c8c4','#c4bece','#c8c0ae']
 
@@ -1340,6 +1572,7 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
                 floorTexture: 'flat', targetRotation: 0,
                 internalWalls: new Set(f.internalWalls ?? []),
                 doorOpenings: new Set(f.doorOpenings ?? []),
+                curveWalls: f.curveWalls ?? [],
                 level: f.level ?? fi,
               }
               if (f.zoneLabels) setRoomNamesState(prev => ({ ...prev, ...f.zoneLabels }))
@@ -1352,6 +1585,7 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
             setItems([...f0.items])
             setInternalWalls(f0.internalWalls)
             setDoorOpenings(f0.doorOpenings)
+            setCurveWalls(f0.curveWalls ?? [])
             setActiveFloorLevel(f0.level ?? 0)
             setFloorColor(f0.floorColor); setWallColor(f0.wallColor)
 
@@ -1379,7 +1613,7 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
           onDone={() => setFloorPlanOpen(false)}
         />
       )}
-      {!floorPlanOpen && <Canvas orthographic shadows="percentage" gl={{ preserveDrawingBuffer: true, alpha: true }} frameloop={isDragging ? 'never' : 'always'} style={{ position: 'absolute', inset: 0, zIndex: 1, touchAction: 'none' }} onPointerMissed={() => { setSelectedId(null); if (!wallDrawMode) return; }}>
+      {!floorPlanOpen && <Canvas orthographic shadows="percentage" gl={{ preserveDrawingBuffer: true, alpha: true, localClippingEnabled: true }} frameloop={isDragging ? 'never' : 'always'} style={{ position: 'absolute', inset: 0, zIndex: 1, touchAction: 'none' }} onPointerMissed={() => { setSelectedId(null); if (!wallDrawMode) return; }}>
 
         {/* ── Dwelling Overview — all floors stacked with walls ── */}
         {dwellingOverview && <OverviewCamera
@@ -1477,6 +1711,8 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
           paintMode={paintMode}
           wallDrawMode={wallDrawMode}
           internalWalls={internalWalls}
+          doorOpenings={doorOpenings}
+          curveWalls={curveWalls}
           onToggleWallEdge={(edgeKey) => {
             setInternalWalls(prev => {
               const next = new Set(prev)
@@ -2131,6 +2367,7 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
           onAdjustDropLength={(len) => adjustDropLength(selectedItem.id, len)}
           onSetPaneConfig={(cols, rows) => setPaneConfig(selectedItem.id, cols, rows)}
           onAdjustWindowSize={(w, h) => adjustWindowSize(selectedItem.id, w, h)}
+          onSetOpeningStyle={(style) => setOpeningStyle(selectedItem.id, style)}
           onEnterRoom={() => enterRoom(selectedItem.id)}
           onUpdateStairConfig={(cfg) => updateStairConfig(selectedItem.id, cfg)}
         />

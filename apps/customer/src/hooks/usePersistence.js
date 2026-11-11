@@ -6,8 +6,10 @@ export default function usePersistence({
   gridW, gridD, wallHeight, cells, items, cart,
   floorColor, wallColor, bgColor, musicStation, lightMood, roomNames,
   allRooms, currentRoomId,
+  internalWalls, doorOpenings, curveWalls,
   nextItemIdRef,
   setGridW, setGridD, setCells, setItems, setCart, setFloorColor, setWallColor, setSelectedId,
+  setInternalWalls, setDoorOpenings,
 }) {
   const importRef = useRef(null)
 
@@ -16,18 +18,26 @@ export default function usePersistence({
       const serializedAllRooms = Object.fromEntries(
         Object.entries(allRooms ?? {}).map(([id, room]) => [
           id,
-          { ...room, cells: [...(room.cells instanceof Set ? room.cells : new Set(room.cells))] },
+          {
+            ...room,
+            cells: [...(room.cells instanceof Set ? room.cells : new Set(room.cells ?? []))],
+            internalWalls: [...(room.internalWalls instanceof Set ? room.internalWalls : new Set(room.internalWalls ?? []))],
+            doorOpenings: [...(room.doorOpenings instanceof Set ? room.doorOpenings : new Set(room.doorOpenings ?? []))],
+          },
         ])
       )
       localStorage.setItem(SAVE_KEY, JSON.stringify({
         version: 1, gridW, gridD, wallHeight,
         cells: [...cells],
+        internalWalls: [...(internalWalls instanceof Set ? internalWalls : new Set(internalWalls ?? []))],
+        doorOpenings: [...(doorOpenings instanceof Set ? doorOpenings : new Set(doorOpenings ?? []))],
+        curveWalls: curveWalls ?? [],
         items, cart, floorColor, wallColor, bgColor, musicStation, lightMood, roomNames,
         allRooms: serializedAllRooms, currentRoomId,
       }))
     }, 500)
     return () => clearTimeout(timeoutId)
-  }, [gridW, gridD, wallHeight, cells, items, cart, floorColor, wallColor, bgColor, musicStation, lightMood, roomNames, allRooms, currentRoomId])
+  }, [gridW, gridD, wallHeight, cells, internalWalls, doorOpenings, curveWalls, items, cart, floorColor, wallColor, bgColor, musicStation, lightMood, roomNames, allRooms, currentRoomId])
 
   const exportRoom = useCallback(() => {
     const data = JSON.stringify({ version: 1, gridW, gridD, cells: [...cells], items, cart, floorColor, wallColor }, null, 2)

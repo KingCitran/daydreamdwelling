@@ -899,23 +899,30 @@ const WallItemMesh = memo(function WallItemMesh({ item, isSelected, isCartHighli
 
   // ── Window rendering ────────────────────────────────────────────────
   if (def.window) {
+    const openingStyle = item.openingStyle ?? 'framed'
     const FRAME = 0.08
-    const MULL  = FRAME * 0.7   // mullion thickness
+    const MULL  = openingStyle === 'frameless' ? 0.03 : FRAME * 0.7
     const frameColor = '#f0e8d8'   // light natural wood window frame
     const glassHex   = def.swatches?.[item.swatchIndex]?.hex ?? '#c0e8ff'
+
+    // Arched: arch radius and spring line (in local Y, 0 = window centre)
+    const archR   = openingStyle === 'arched' ? Math.min(fw / 2, fh * 0.38) : 0
+    const springY = openingStyle === 'arched' ? fh / 2 - archR : fh / 2  // spring line Y
 
     const cols = Math.max(1, item.paneCols ?? 1)
     const rows = Math.max(1, item.paneRows ?? 2)
 
-    // Glass-area bounds inside frame (sill is 1.5× FRAME tall)
-    const gxL = -(fw / 2 - FRAME), gxR = fw / 2 - FRAME
-    const gyT =   fh / 2 - FRAME,  gyB = -(fh / 2 - FRAME * 1.5)
-    const gW  = gxR - gxL,         gH  = gyT - gyB
+    // Glass-area bounds — for arched, pane grid only fills the rectangular portion below spring
+    const gxL = openingStyle === 'frameless' ? -fw / 2 + 0.01 : -(fw / 2 - FRAME)
+    const gxR = openingStyle === 'frameless' ?  fw / 2 - 0.01 :  fw / 2 - FRAME
+    const gyT = openingStyle === 'arched'    ? springY         : fh / 2 - FRAME
+    const gyB = -(fh / 2 - (openingStyle === 'frameless' ? 0.01 : FRAME * 1.5))
+    const gW  = gxR - gxL
+    const gH  = gyT - gyB
 
     const pW = (gW - (cols - 1) * MULL) / cols
     const pH = (gH - (rows - 1) * MULL) / rows
 
-    // Pane centres
     const panes = []
     for (let r = 0; r < rows; r++)
       for (let c = 0; c < cols; c++)
@@ -924,11 +931,71 @@ const WallItemMesh = memo(function WallItemMesh({ item, isSelected, isCartHighli
           py: gyT - (r + 0.5) * pH - r * MULL,
         })
 
-    // Mullion positions
     const hMulls = Array.from({ length: rows - 1 }, (_, r) =>
       gyT - (r + 1) * pH - r * MULL - MULL / 2)
     const vMulls = Array.from({ length: cols - 1 }, (_, c) =>
       gxL + (c + 1) * pW + c * MULL + MULL / 2)
+
+    // ── Arch geometries (computed unconditionally so hooks are always called) ──
+    const archCapGeo = useMemo(() => {
+      if (openingStyle !== 'arched') return null
+      const outerR = archR, innerR = archR - FRAME
+      const shape = new THREE.Shape()
+      shape.moveTo(-outerR, 0)
+      for (let i = 1; i <= 24; i++) {
+        const a = Math.PI - (i / 24) * Math.PI
+        shape.lineTo(outerR * Math.cos(a), outerR * Math.sin(a))
+      }
+      shape.lineTo(innerR, 0)
+      for (let i = 1; i <= 24; i++) {
+        const a = (i / 24) * Math.PI
+        shape.lineTo(innerR * Math.cos(a), innerR * Math.sin(a))
+      }
+      shape.closePath()
+      const g = new THREE.ExtrudeGeometry(shape, { depth: fd, bevelEnabled: false })
+      g.translate(0, 0, -fd / 2)
+      return g
+    }, [openingStyle, archR, fd])
+
+    const spandrelGeo = useMemo(() => {
+      if (openingStyle !== 'arched') return null
+      const shape = new THREE.Shape()
+      shape.moveTo(-fw / 2, springY)
+      shape.lineTo( fw / 2, springY)
+      shape.lineTo( fw / 2, fh / 2)
+      shape.lineTo(-fw / 2, fh / 2)
+      shape.closePath()
+      const hole = new THREE.Path()
+      hole.moveTo(-archR, springY)
+      for (let i = 1; i <= 24; i++) {
+        const a = Math.PI - (i / 24) * Math.PI
+        hole.lineTo(archR * Math.cos(a), springY + archR * Math.sin(a))
+      }
+      hole.lineTo(archR, springY)
+      hole.closePath()
+      shape.holes.push(hole)
+      const g = new THREE.ExtrudeGeometry(shape, { depth: fd, bevelEnabled: false })
+      g.translate(0, 0, -fd / 2)
+      return g
+    }, [openingStyle, fw, fh, archR, springY, fd])
+
+    const archGlassGeo = useMemo(() => {
+      if (openingStyle !== 'arched') return null
+      const r = archR - FRAME
+      const shape = new THREE.Shape()
+      shape.moveTo(-r, 0)
+      for (let i = 1; i <= 24; i++) {
+        const a = Math.PI - (i / 24) * Math.PI
+        shape.lineTo(r * Math.cos(a), r * Math.sin(a))
+      }
+      shape.lineTo(r, 0)
+      shape.closePath()
+      return new THREE.ShapeGeometry(shape, 24)
+    }, [openingStyle, archR])
+
+    // Stile height for arched = rectangular portion only
+    const rectH       = openingStyle === 'arched' ? springY + fh / 2 : fh
+    const rectCenterY = openingStyle === 'arched' ? (-fh / 2 + springY) / 2 : 0
 
     return (
       <group visible={wallVisible !== false}>
@@ -940,51 +1007,69 @@ const WallItemMesh = memo(function WallItemMesh({ item, isSelected, isCartHighli
           onDoubleClick={handleDoubleClick}
         >
           {isCartHighlighted && !isSelected && (
-            <mesh>
-              <boxGeometry args={[fw + 0.16, fh + 0.16, fd + 0.16]} />
-              <meshBasicMaterial color="#ffd700" wireframe />
-            </mesh>
+            <mesh><boxGeometry args={[fw + 0.16, fh + 0.16, fd + 0.16]} /><meshBasicMaterial color="#ffd700" wireframe /></mesh>
           )}
           {isSelected && (
-            <mesh>
-              <boxGeometry args={[fw + 0.08, fh + 0.08, fd + 0.08]} />
-              <meshBasicMaterial color={outlineColor} wireframe />
+            <mesh><boxGeometry args={[fw + 0.08, fh + 0.08, fd + 0.08]} /><meshBasicMaterial color={outlineColor} wireframe /></mesh>
+          )}
+
+          {/* ── Frame pieces (framed + arched only) ── */}
+          {openingStyle !== 'frameless' && (<>
+            {/* Left stile */}
+            <mesh position={[-(fw / 2 - FRAME / 2), rectCenterY, 0]} castShadow receiveShadow>
+              <boxGeometry args={[FRAME, rectH, fd]} />
+              <WoodMaterial color={frameColor} roughness={0.8} />
+            </mesh>
+            {/* Right stile */}
+            <mesh position={[fw / 2 - FRAME / 2, rectCenterY, 0]} castShadow receiveShadow>
+              <boxGeometry args={[FRAME, rectH, fd]} />
+              <WoodMaterial color={frameColor} roughness={0.8} />
+            </mesh>
+            {/* Top frame — rectangular for 'framed', arch ring for 'arched' */}
+            {openingStyle === 'framed' && (
+              <mesh position={[0, fh / 2 - FRAME / 2, 0]} castShadow receiveShadow>
+                <boxGeometry args={[fw, FRAME, fd]} />
+                <WoodMaterial color={frameColor} roughness={0.8} />
+              </mesh>
+            )}
+            {openingStyle === 'arched' && archCapGeo && (
+              <mesh position={[0, springY, 0]} geometry={archCapGeo} castShadow receiveShadow>
+                <WoodMaterial color={frameColor} roughness={0.75} />
+              </mesh>
+            )}
+            {/* Sill */}
+            <mesh position={[0, -(fh / 2 - FRAME * 0.75), 0]} castShadow receiveShadow>
+              <boxGeometry args={[fw + 0.06, FRAME * 1.5, fd * 1.25]} />
+              <WoodMaterial color={frameColor} roughness={0.75} />
+            </mesh>
+          </>)}
+
+          {/* ── Spandrel fill for arched — covers rect corners above spring ── */}
+          {openingStyle === 'arched' && spandrelGeo && (
+            <mesh geometry={spandrelGeo}>
+              <WallFillMaterial wallColor={wallColor} wallTexture={wallTexture} fw={fw} fh={fh} />
             </mesh>
           )}
-          {/* Left frame */}
-          <mesh position={[-(fw / 2 - FRAME / 2), 0, 0]} castShadow receiveShadow>
-            <boxGeometry args={[FRAME, fh, fd]} />
-            <WoodMaterial color={frameColor} roughness={0.8} />
-          </mesh>
-          {/* Right frame */}
-          <mesh position={[fw / 2 - FRAME / 2, 0, 0]} castShadow receiveShadow>
-            <boxGeometry args={[FRAME, fh, fd]} />
-            <WoodMaterial color={frameColor} roughness={0.8} />
-          </mesh>
-          {/* Top frame */}
-          <mesh position={[0, fh / 2 - FRAME / 2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[fw, FRAME, fd]} />
-            <WoodMaterial color={frameColor} roughness={0.8} />
-          </mesh>
-          {/* Sill */}
-          <mesh position={[0, -(fh / 2 - FRAME * 0.75), 0]} castShadow receiveShadow>
-            <boxGeometry args={[fw + 0.06, FRAME * 1.5, fd * 1.25]} />
-            <WoodMaterial color={frameColor} roughness={0.75} />
-          </mesh>
-          {/* Horizontal mullions */}
+
+          {/* ── Mullions ── */}
           {hMulls.map((my, i) => (
             <mesh key={`hm${i}`} position={[0, my, 0]}>
               <boxGeometry args={[gW, MULL, fd * 0.6]} />
-              <WoodMaterial color={frameColor} roughness={0.8} />
+              {openingStyle === 'frameless'
+                ? <meshStandardMaterial color="#2a2a3a" roughness={0.3} metalness={0.6} />
+                : <WoodMaterial color={frameColor} roughness={0.8} />}
             </mesh>
           ))}
-          {/* Vertical mullions */}
           {vMulls.map((mx, i) => (
-            <mesh key={`vm${i}`} position={[mx, 0, 0]}>
-              <boxGeometry args={[MULL, gH, fd * 0.6]} />
-              <WoodMaterial color={frameColor} roughness={0.8} />
+            <mesh key={`vm${i}`} position={[mx, rectCenterY, 0]}>
+              <boxGeometry args={[MULL, rectH, fd * 0.6]} />
+              {openingStyle === 'frameless'
+                ? <meshStandardMaterial color="#2a2a3a" roughness={0.3} metalness={0.6} />
+                : <WoodMaterial color={frameColor} roughness={0.8} />}
             </mesh>
           ))}
+
+          {/* ── Rectangular glass panes ── */}
           {panes.map(({ px, py }, i) => (
             <mesh key={`pane${i}`} position={[px, py, 0]}>
               <planeGeometry args={[pW - 0.01, pH - 0.01]} />
@@ -992,6 +1077,14 @@ const WallItemMesh = memo(function WallItemMesh({ item, isSelected, isCartHighli
                 roughness={0.05} metalness={0.15} side={THREE.DoubleSide} depthWrite={false} />
             </mesh>
           ))}
+
+          {/* ── Arch glass pane (arched only) ── */}
+          {openingStyle === 'arched' && archGlassGeo && (
+            <mesh position={[0, springY, 0]} geometry={archGlassGeo}>
+              <meshStandardMaterial color={glassHex} transparent opacity={0.12}
+                roughness={0.05} metalness={0.15} side={THREE.DoubleSide} depthWrite={false} />
+            </mesh>
+          )}
         </group>
       </group>
     )

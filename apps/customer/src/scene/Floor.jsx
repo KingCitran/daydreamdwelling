@@ -34,6 +34,7 @@ export default function Floor({
   floorColor, floorTexture,
   floorOverrides,
   floorCutouts,
+  curveWalls,
   showGrid, onClickFloor, onClickCell,
   ceilingView,
   paintMode = false,
@@ -41,10 +42,20 @@ export default function Floor({
   const [texVer, setTexVer] = useState(0)
   useEffect(() => onTextureReady(() => setTexVer(v => v + 1)), [])
 
-  const activeCells = useMemo(
-    () => [...cells].map(key => key.split(',').map(Number)).filter(([c, r]) => !floorCutouts?.has(`${c},${r}`)),
-    [cells, floorCutouts]
-  )
+  const activeCells = useMemo(() => {
+    const parsed = [...cells].map(key => key.split(',').map(Number)).filter(([c, r]) => !floorCutouts?.has(`${c},${r}`))
+    // Skip cells that fall within a curve — those get a smooth disc instead
+    if (!curveWalls?.length) return parsed
+    return parsed.filter(([c, r]) => {
+      for (const cv of curveWalls) {
+        if (cv.type === 'circle') {
+          const dist = Math.sqrt((c + 0.5 - cv.cx) ** 2 + (r + 0.5 - cv.cy) ** 2)
+          if (dist <= cv.radius + 0.5) return false  // inside or on boundary of circle
+        }
+      }
+      return true
+    })
+  }, [cells, floorCutouts, curveWalls])
 
   const globalPBR = useMemo(
     () => getTexture(floorTexture, floorColor),
@@ -106,6 +117,43 @@ export default function Floor({
               metalness={0}
             />
           </mesh>
+        )
+      })}
+
+      {/* Smooth floor discs for curved rooms — replaces jagged cell tiles entirely */}
+      {curveWalls?.map((cv, i) => {
+        if (cv.type !== 'circle') return null
+        const px = cv.cx - gridW / 2, pz = cv.cy - gridD / 2
+        const floorPBR = globalPBR
+        // Floor meets the wall's outer face — 3D slab with visible edge
+        const floorR = cv.radius + WALL_T / 2
+        return (
+          <group key={`curveFloor_${i}`}>
+            {/* Top face */}
+            <mesh position={[px, 0, pz]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow
+              onClick={(e) => onClickFloor?.(e)}>
+              <circleGeometry args={[floorR, 96]} />
+              <meshStandardMaterial
+                key={`cf_mat_${texVer}`}
+                color={floorColor ?? '#cec5b8'}
+                map={floorPBR?.map || undefined}
+                normalMap={floorPBR?.normalMap || undefined}
+                roughnessMap={floorPBR?.roughnessMap || undefined}
+                roughness={floorPBR?.roughnessMap ? 1.0 : globalRoughness}
+                metalness={0}
+              />
+            </mesh>
+            {/* Bottom face */}
+            <mesh position={[px, -WALL_T, pz]} rotation={[Math.PI / 2, 0, 0]}>
+              <circleGeometry args={[floorR, 96]} />
+              <meshStandardMaterial color={floorColor ?? '#cec5b8'} roughness={0.95} />
+            </mesh>
+            {/* Edge ring — the visible slab thickness */}
+            <mesh position={[px, -WALL_T / 2, pz]}>
+              <cylinderGeometry args={[floorR, floorR, WALL_T, 96, 1, true]} />
+              <meshStandardMaterial color={floorColor ?? '#cec5b8'} roughness={0.95} side={THREE.DoubleSide} />
+            </mesh>
+          </group>
         )
       })}
 
