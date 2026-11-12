@@ -366,6 +366,10 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
     if (initSave?.curveWalls) return initSave.curveWalls
     return []
   })
+  const [wallPaths, setWallPaths] = useState(() => {
+    if (initSave?.wallPaths) return initSave.wallPaths
+    return []
+  })
   const [bgColor,    setBgColor]    = useState(initSave?.bgColor    ?? '#1a1a2e')
   const [lightMood,  setLightMood]  = useState(initSave?.lightMood  ?? 'day')
   const [moonId,     setMoonId]     = useState(initSave?.moonId ?? null)
@@ -1268,6 +1272,9 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
         <FloorPlanPage
           gridW={gridW} gridD={gridD} cells={cells}
           internalWalls={internalWalls} doorOpenings={doorOpenings} items={items}
+          onAddWallPath={(path) => {
+            setWallPaths(prev => [...prev, path])
+          }}
           onAddCurveWalls={(newCurves) => {
             setCurveWalls(prev => [...prev, ...newCurves.map((c, i) => ({ ...c, id: `curve_${Date.now()}_${i}` }))])
           }}

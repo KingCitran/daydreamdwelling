@@ -330,110 +330,63 @@ function isOnCurve(col, row, dc, dr, curveWalls) {
   return false
 }
 
-// Renders a smooth curved wall from a curve definition
-// Uses a clipping plane to hide the front-facing portion (like box wall cutaway)
+// Renders a smooth curved wall from a curve definition.
+// Uses clipping plane for smooth cutaway + FrontSide to prevent see-through at cut edge.
 function CurvedWall({ curve, gridW, gridD, wallHeight, wallColor, wallTexture, wallFinish, texVer, currentRotationRef }) {
-  // Clipping plane + end caps — all updated in one useFrame to stay in sync
   const clipPlane = useMemo(() => new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), [])
-  const matRef = useRef()
   const meshRef = useRef()
-  const cap1Ref = useRef()
-  const cap2Ref = useRef()
-  const _tmp = useMemo(() => ({
-    dir: new THREE.Vector3(), center: new THREE.Vector3(), inv: new THREE.Matrix4()
-  }), [])
+  const _tmp = useMemo(() => ({ dir: new THREE.Vector3(), center: new THREE.Vector3() }), [])
 
   useFrame(({ camera }) => {
     if (curve.type !== 'circle' || !meshRef.current) return
-    const cx = curve.cx - gridW / 2, cz = curve.cy - gridD / 2
-    // Camera look direction projected to XZ
     camera.getWorldDirection(_tmp.dir)
     _tmp.dir.y = 0
     if (_tmp.dir.lengthSq() < 0.001) return
     _tmp.dir.normalize()
-    // Circle center in world space
-    _tmp.center.set(cx, 0, cz)
+    _tmp.center.set(curve.cx - gridW / 2, 0, curve.cy - gridD / 2)
     meshRef.current.localToWorld(_tmp.center)
-    // Set clip plane in world space
     const d = _tmp.dir.dot(_tmp.center)
     clipPlane.set(_tmp.dir, -d)
-
-    // Compute cap positions in LOCAL space
-    // Get camera direction in local space by applying inverse world matrix
-    if (cap1Ref.current && cap2Ref.current) {
-      _tmp.inv.copy(meshRef.current.matrixWorld).invert()
-      const localDir = _tmp.dir.clone().transformDirection(_tmp.inv)
-      // Tangent = perpendicular to local camera direction in XZ (where clip plane intersects circle)
-      const tx = -localDir.z, tz = localDir.x
-      const r = curve.radius
-      // Position caps at the two intersection points
-      cap1Ref.current.position.set(cx + r * tx, wallHeight / 2, cz + r * tz)
-      cap2Ref.current.position.set(cx - r * tx, wallHeight / 2, cz - r * tz)
-      // Face caps toward the camera (perpendicular to the clip plane)
-      const faceAngle = Math.atan2(localDir.x, localDir.z)
-      cap1Ref.current.rotation.set(0, faceAngle, 0)
-      cap2Ref.current.rotation.set(0, faceAngle, 0)
-    }
   })
-  // Separate top cap geometry (annulus) — flat normals pointing up
-  const topCapGeo = useMemo(() => {
-    if (curve.type !== 'circle') return null
-    const segments = Math.max(48, Math.round(curve.radius * 8))
-    const rInner = curve.radius - WALL_T / 2
-    const rOuter = curve.radius + WALL_T / 2
-    const geo = new THREE.RingGeometry(rInner, rOuter, segments)
-    geo.rotateX(-Math.PI / 2)
-    return geo
-  }, [curve])
 
   const geometry = useMemo(() => {
     if (curve.type === 'circle') {
-      // Ring wall: inner + outer cylinder surfaces only (caps are separate meshes)
       const segments = Math.max(48, Math.round(curve.radius * 8))
       const rInner = curve.radius - WALL_T / 2
       const rOuter = curve.radius + WALL_T / 2
-      const cx = curve.cx - gridW / 2
-      const cz = curve.cy - gridD / 2
-      const yBot = -0.02  // extend slightly below floor to prevent gap
-      const h = wallHeight
+      const cx = curve.cx - gridW / 2, cz = curve.cy - gridD / 2
+      const yBot = -0.02, h = wallHeight, texScale = 5
 
-      const verts = [], normals = [], uvs = [], indices = []
+      const v = [], n = [], uv = [], idx = []
       let vi = 0
-
       for (let i = 0; i <= segments; i++) {
         const t = i / segments
         const angle = t * Math.PI * 2
         const cos = Math.cos(angle), sin = Math.sin(angle)
-        const xIn = cx + rInner * cos, zIn = cz + rInner * sin
-        const xOut = cx + rOuter * cos, zOut = cz + rOuter * sin
         const arcLen = t * rOuter * Math.PI * 2
-        const texScale = 5
-
-        // 4 verts per step: inner-bottom, inner-top, outer-bottom, outer-top
-        verts.push(xIn, yBot, zIn,  xIn, h, zIn,  xOut, yBot, zOut,  xOut, h, zOut)
-        normals.push(-cos, 0, -sin,  -cos, 0, -sin,  cos, 0, sin,  cos, 0, sin)
-        uvs.push(arcLen / texScale, 0,  arcLen / texScale, h / texScale,
-                 arcLen / texScale, 0,  arcLen / texScale, h / texScale)
-
+        v.push(cx + rInner * cos, yBot, cz + rInner * sin)
+        v.push(cx + rInner * cos, h,    cz + rInner * sin)
+        v.push(cx + rOuter * cos, yBot, cz + rOuter * sin)
+        v.push(cx + rOuter * cos, h,    cz + rOuter * sin)
+        n.push(-cos, 0, -sin,  -cos, 0, -sin,  cos, 0, sin,  cos, 0, sin)
+        uv.push(arcLen/texScale, 0, arcLen/texScale, h/texScale,
+                arcLen/texScale, 0, arcLen/texScale, h/texScale)
         if (i < segments) {
           const b = vi
-          // Outer face
-          indices.push(b+2, b+3, b+6,  b+6, b+3, b+7)
-          // Inner face
-          indices.push(b+0, b+4, b+1,  b+1, b+4, b+5)
+          idx.push(b+2, b+3, b+6, b+6, b+3, b+7)  // outer
+          idx.push(b+0, b+4, b+1, b+1, b+4, b+5)  // inner
+          idx.push(b+1, b+5, b+3, b+3, b+5, b+7)  // top
         }
         vi += 4
       }
-
       const geo = new THREE.BufferGeometry()
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3))
-      geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
-      geo.setIndex(indices)
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3))
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3))
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+      geo.setIndex(idx)
       return geo
     }
     if (curve.type === 'line') {
-      // Angled straight wall — single rotated box
       const x1w = curve.x1 - gridW / 2, y1w = curve.y1 - gridD / 2
       const x2w = curve.x2 - gridW / 2, y2w = curve.y2 - gridD / 2
       const len = Math.sqrt((x2w - x1w) ** 2 + (y2w - y1w) ** 2)
@@ -462,53 +415,16 @@ function CurvedWall({ curve, gridW, gridD, wallHeight, wallColor, wallTexture, w
     )
   }
 
-  // Cap geometry: matches wall thickness exactly
-  const capGeo = useMemo(() => new THREE.BoxGeometry(WALL_T, wallHeight, 0.04), [wallHeight])
-  // Slightly darker color for the cut face — architectural cross-section look
-  const capColor = useMemo(() => {
-    const c = wallColor || '#d8d0c6'
-    const n = parseInt(c.replace('#', ''), 16)
-    const r = Math.max(0, (n >> 16) - 20)
-    const g = Math.max(0, ((n >> 8) & 0xff) - 20)
-    const b = Math.max(0, (n & 0xff) - 20)
-    return '#' + ((r << 16) | (g << 8) | b).toString(16).padStart(6, '0')
-  }, [wallColor])
-
   return (
-    <group>
-      <mesh ref={meshRef} geometry={geometry} receiveShadow raycast={noRaycast}>
-        <meshStandardMaterial
-          ref={matRef}
-          key={`cw_${texVer}`}
-          color={wallColor || '#d8d0c6'}
-          map={pbr?.map} normalMap={pbr?.normalMap}
-          roughness={rough} side={THREE.DoubleSide}
-          clippingPlanes={clipArray}
-        />
-      </mesh>
-      {/* Top cap — flat annulus with its own upward normals */}
-      {topCapGeo && (
-        <mesh
-          geometry={topCapGeo}
-          position={[curve.cx - gridW / 2, wallHeight, curve.cy - gridD / 2]}
-          receiveShadow raycast={noRaycast}
-        >
-          <meshStandardMaterial
-            key={`cw_top_${texVer}`}
-            color={wallColor || '#d8d0c6'}
-            roughness={rough}
-            clippingPlanes={clipArray}
-          />
-        </mesh>
-      )}
-      {/* End caps — architectural cutaway cross-section at clip edges */}
-      <mesh ref={cap1Ref} geometry={capGeo} raycast={noRaycast}>
-        <meshStandardMaterial color={capColor} roughness={0.95} />
-      </mesh>
-      <mesh ref={cap2Ref} geometry={capGeo} raycast={noRaycast}>
-        <meshStandardMaterial color={capColor} roughness={0.95} />
-      </mesh>
-    </group>
+    <mesh ref={meshRef} geometry={geometry} receiveShadow raycast={noRaycast}>
+      <meshStandardMaterial
+        key={`cw_${texVer}`}
+        color={wallColor || '#d8d0c6'}
+        map={pbr?.map} normalMap={pbr?.normalMap}
+        roughness={rough} side={THREE.DoubleSide}
+        clippingPlanes={clipArray}
+      />
+    </mesh>
   )
 }
 

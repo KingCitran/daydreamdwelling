@@ -31,6 +31,7 @@ const TOOLS = [
   { id: 'walls',  label: 'Walls',        icon: '┼', desc: 'Click edges between cells to draw walls', group: 'structure', primary: true },
   { id: 'door',   label: 'Openings',     icon: '▯', desc: 'Click a wall for a doorway — works on interior and exterior walls', group: 'structure', primary: true },
   { id: 'stairs', label: 'Stairs',       icon: '⟋', desc: 'Click a cell to mark stair connection', group: 'stairs', primary: true },
+  { id: 'pen',    label: 'Pen Tool',     icon: '✎', desc: 'Click to place points — close the shape to create a room', group: 'structure', primary: true },
   { id: 'resize', label: 'Move Wall',    icon: '↔', desc: 'Drag a wall edge to resize rooms', group: 'structure' },
   { id: 'addroom',label: 'Add Room',     icon: '⊞', desc: 'Drag a rectangle to add a walled room', group: 'structure' },
   { id: 'label',  label: 'Room Names',   icon: 'Aa', desc: 'Click a room area to name it', group: 'rooms' },
@@ -155,6 +156,7 @@ export default function FloorPlanPage({
   onToggleCell, onToggleWall, onResizeGrid, onDone,
   onAddStairs, onRemoveStairs, onAddDoor, onRemoveDoor, onAddExteriorDoor, onSetDoorStyle, onMoveDoor,
   onAddCurveWalls,  // (curveDefs[]) => void — store curve metadata for smooth 3D walls
+  onAddWallPath,    // (wallPath) => void — store pen tool path for smooth 3D walls
   onBulkAddCells,
   roomZoneLabels, onSetZoneLabel,
   onEditZone,
@@ -202,6 +204,9 @@ export default function FloorPlanPage({
   const [unitSystem, setUnitSystem] = useState('imperial') // 'imperial' | 'metric'
   const [deleteMode, setDeleteMode] = useState(false)
   const [deleteSelection, setDeleteSelection] = useState(new Set()) // roomIds to delete
+  // Pen tool state
+  const [penPoints, setPenPoints] = useState([])  // [{ x, y }, ...] — current path being drawn
+  const [penHover, setPenHover] = useState(null)   // { x, y } — cursor position for preview line
   // Background image for tracing
   const [bgImage, setBgImage] = useState(null)  // { img: HTMLImageElement, opacity: 0.4 }
   const [bgScale, setBgScale] = useState(1)
@@ -271,6 +276,15 @@ export default function FloorPlanPage({
     window.addEventListener('keyup', up)
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
   }, [])
+  // Escape to cancel pen tool, Backspace to undo last point
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' && penPoints.length > 0) { setPenPoints([]); setPenHover(null) }
+      if (e.key === 'Backspace' && penPoints.length > 0) { setPenPoints(prev => prev.slice(0, -1)) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [penPoints.length])
 
   // R key rotates stairs when stairs tool is active
   useEffect(() => {
@@ -910,6 +924,62 @@ export default function FloorPlanPage({
       ctx.fillText(it.direction === 'down' ? '↓ Down' : '↑ Up', x + ew * cellSize / 2, y + ed * cellSize / 2 + 4)
     }
 
+    // ── Pen tool path rendering ──
+    if (penPoints.length > 0) {
+      const pts = penPoints
+      // Draw placed segments
+      ctx.strokeStyle = '#60c0ff'
+      ctx.lineWidth = Math.max(2, cellSize * 0.08)
+      ctx.setLineDash([])
+      ctx.beginPath()
+      ctx.moveTo(offsetX + pts[0].x * cellSize, offsetY + pts[0].y * cellSize)
+      for (let i = 1; i < pts.length; i++)
+        ctx.lineTo(offsetX + pts[i].x * cellSize, offsetY + pts[i].y * cellSize)
+      ctx.stroke()
+
+      // Preview line from last point to cursor
+      if (penHover && tool === 'pen') {
+        ctx.strokeStyle = '#60c0ff80'
+        ctx.setLineDash([cellSize * 0.15, cellSize * 0.1])
+        ctx.beginPath()
+        ctx.moveTo(offsetX + pts[pts.length - 1].x * cellSize, offsetY + pts[pts.length - 1].y * cellSize)
+        ctx.lineTo(offsetX + penHover.x * cellSize, offsetY + penHover.y * cellSize)
+        ctx.stroke()
+        // Close preview line (back to first point)
+        if (pts.length >= 3) {
+          ctx.beginPath()
+          ctx.moveTo(offsetX + penHover.x * cellSize, offsetY + penHover.y * cellSize)
+          ctx.lineTo(offsetX + pts[0].x * cellSize, offsetY + pts[0].y * cellSize)
+          ctx.stroke()
+        }
+        ctx.setLineDash([])
+      }
+
+      // Draw point dots
+      for (let i = 0; i < pts.length; i++) {
+        const px = offsetX + pts[i].x * cellSize, py = offsetY + pts[i].y * cellSize
+        const isFirst = i === 0 && pts.length >= 3
+        ctx.beginPath()
+        ctx.arc(px, py, isFirst ? Math.max(5, cellSize * 0.2) : Math.max(3, cellSize * 0.12), 0, Math.PI * 2)
+        ctx.fillStyle = isFirst ? '#ff8040' : '#60c0ff'
+        ctx.fill()
+        if (isFirst) { ctx.strokeStyle = '#ff6020'; ctx.lineWidth = 2; ctx.stroke() }
+      }
+
+      // Close hint near first point
+      if (penHover && pts.length >= 3) {
+        const first = pts[0]
+        const dist = Math.sqrt((penHover.x - first.x) ** 2 + (penHover.y - first.y) ** 2)
+        if (dist < 0.75) {
+          ctx.beginPath()
+          ctx.arc(offsetX + first.x * cellSize, offsetY + first.y * cellSize, Math.max(8, cellSize * 0.3), 0, Math.PI * 2)
+          ctx.strokeStyle = '#ff8040'
+          ctx.lineWidth = 3
+          ctx.stroke()
+        }
+      }
+    }
+
     // Hover previews
     if (hoverInfo) {
       if ((tool === 'shape' || tool === 'addroom') && hoverInfo.rect) {
@@ -1094,7 +1164,7 @@ export default function FloorPlanPage({
     ctx.textAlign = 'left'
     const floorLabel = activeFloorLevel === 0 ? 'Ground Floor' : activeFloorLevel < 0 ? `Basement ${-activeFloorLevel}` : `Floor ${activeFloorLevel + 1}`
     ctx.fillText(`${floorLabel} · ${gridW}×${gridD} ft · ${cells.size} sq ft · ${roomZones.length} rooms · ${Math.round(zoom * 100)}%`, 8, canvasSize.h - 8)
-  }, [canvasSize, gridW, gridD, cells, internalWalls, doorOpenings, items, cellSize, offsetX, offsetY, hoverInfo, tool, zoom, roomZones, roomZoneLabels, ghostFloorData, activeFloorLevel, bgImage, bgScale, clipboard, stairRotation, selectedId, catalogue, selectedZoneIdx, activeShape, shapeSize, selectedDoor, showMeasurements, unitSystem, wallStart])
+  }, [canvasSize, gridW, gridD, cells, internalWalls, doorOpenings, curveWalls, items, cellSize, offsetX, offsetY, hoverInfo, tool, zoom, roomZones, roomZoneLabels, ghostFloorData, activeFloorLevel, bgImage, bgScale, clipboard, stairRotation, selectedId, catalogue, selectedZoneIdx, activeShape, shapeSize, selectedDoor, showMeasurements, unitSystem, wallStart, penPoints, penHover])
 
   useEffect(() => { draw() }, [draw])
 
@@ -1316,6 +1386,68 @@ export default function FloorPlanPage({
       return
     }
 
+    // ── Pen tool: click to place points, close to create room ──
+    if (tool === 'pen') {
+      const rect = canvasRef.current.getBoundingClientRect()
+      const px = (e.clientX - rect.left - offsetX) / cellSize
+      const py = (e.clientY - rect.top - offsetY) / cellSize
+      // Snap to quarter-grid
+      const sx = Math.round(px * 4) / 4
+      const sy = Math.round(py * 4) / 4
+
+      if (penPoints.length >= 3) {
+        // Check if clicking near the first point to close
+        const first = penPoints[0]
+        const dist = Math.sqrt((sx - first.x) ** 2 + (sy - first.y) ** 2)
+        if (dist < 0.75) {
+          // Close the path → create room
+          saveUndoSnapshot()
+          const pts = penPoints
+          // Scan-line fill: find all cells whose center is inside the polygon
+          const newCells = []
+          const minX = Math.floor(Math.min(...pts.map(p => p.x)))
+          const maxX = Math.ceil(Math.max(...pts.map(p => p.x)))
+          const minY = Math.floor(Math.min(...pts.map(p => p.y)))
+          const maxY = Math.ceil(Math.max(...pts.map(p => p.y)))
+          for (let c = minX; c <= maxX; c++) {
+            for (let r = minY; r <= maxY; r++) {
+              // Point-in-polygon test (ray casting) for cell center
+              const tx = c + 0.5, ty = r + 0.5
+              let inside = false
+              for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+                const yi = pts[i].y, yj = pts[j].y, xi = pts[i].x, xj = pts[j].x
+                if ((yi > ty) !== (yj > ty) && tx < (xj - xi) * (ty - yi) / (yj - yi) + xi)
+                  inside = !inside
+              }
+              if (inside && c >= 0 && r >= 0 && c < gridW && r < gridD)
+                newCells.push([c, r])
+            }
+          }
+          // Add cells
+          for (const [c, r] of newCells) {
+            if (!cells.has(`${c},${r}`)) onToggleCell(c, r)
+          }
+          // Store wallPath for smooth 3D rendering
+          const wallPath = { id: `path_${Date.now()}`, points: pts.map(p => ({ ...p })), closed: true }
+          if (onAddWallPath) onAddWallPath(wallPath)
+          // Also generate curveWalls line segments for each edge
+          if (onAddCurveWalls) {
+            const lines = pts.map((p, i) => {
+              const next = pts[(i + 1) % pts.length]
+              return { type: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y }
+            })
+            onAddCurveWalls(lines)
+          }
+          setPenPoints([])
+          setPenHover(null)
+          return
+        }
+      }
+      // Add point
+      setPenPoints(prev => [...prev, { x: sx, y: sy }])
+      return
+    }
+
     if (tool === 'shape' && activeShape) {
       // Drag-to-size shape: start drag, size from distance
       saveUndoSnapshot()
@@ -1512,6 +1644,13 @@ export default function FloorPlanPage({
     const info = getCellFromMouse(e)
     if (!info) { setHoverInfo(null); return }
 
+    if (tool === 'pen') {
+      const rect = canvasRef.current.getBoundingClientRect()
+      const px = (e.clientX - rect.left - offsetX) / cellSize
+      const py = (e.clientY - rect.top - offsetY) / cellSize
+      setPenHover({ x: Math.round(px * 4) / 4, y: Math.round(py * 4) / 4 })
+      return
+    }
     if (tool === 'shape' || tool === 'addroom') {
       if (rectRef.current) {
         rectRef.current.endCol = info.col; rectRef.current.endRow = info.row
