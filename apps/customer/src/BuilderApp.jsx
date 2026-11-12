@@ -1277,7 +1277,12 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
             setWallPaths(prev => [...prev, path])
           }}
           onUpdateWallPath={(pathId, newPoints) => {
-            setWallPaths(prev => prev.map(p => p.id === pathId ? { ...p, points: newPoints } : p))
+            if (newPoints.length === 0) {
+              // Delete the path entirely
+              setWallPaths(prev => prev.filter(p => p.id !== pathId))
+            } else {
+              setWallPaths(prev => prev.map(p => p.id === pathId ? { ...p, points: newPoints } : p))
+            }
           }}
           onAddCurveWalls={(newCurves) => {
             setCurveWalls(prev => [...prev, ...newCurves.map((c, i) => ({ ...c, id: `curve_${Date.now()}_${i}` }))])
@@ -1639,6 +1644,7 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
             setInternalWalls(f0.internalWalls)
             setDoorOpenings(f0.doorOpenings)
             setCurveWalls(f0.curveWalls ?? [])
+            setWallPaths(f0.wallPaths ?? [])
             setActiveFloorLevel(f0.level ?? 0)
             setFloorColor(f0.floorColor); setWallColor(f0.wallColor)
 

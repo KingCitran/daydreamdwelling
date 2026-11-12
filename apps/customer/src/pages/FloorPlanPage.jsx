@@ -282,15 +282,48 @@ export default function FloorPlanPage({
     window.addEventListener('keyup', up)
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
   }, [])
-  // Escape to cancel pen tool, Backspace to undo last point
+  // Pen tool keyboard: Escape=cancel, Backspace=undo point, Delete=remove point/path
+  const lastDeleteRef = useRef(0)
+  const selectedPathRef = useRef(null) // { pathIdx, pointIdx } for delete targeting
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape' && penPoints.length > 0) { setPenPoints([]); setPenHover(null) }
-      if (e.key === 'Backspace' && penPoints.length > 0) { setPenPoints(prev => prev.slice(0, -1)) }
+      if (e.key === 'Escape') {
+        if (penPoints.length > 0) { setPenPoints([]); setPenHover(null) }
+        else if (selectedPathRef.current) { selectedPathRef.current = null }
+      }
+      if (e.key === 'Backspace' && penPoints.length > 0) {
+        setPenPoints(prev => prev.slice(0, -1))
+      }
+      if (e.key === 'Delete' && penMode === 'edit' && wallPaths?.length > 0 && selectedPathRef.current) {
+        const { pathIdx, pointIdx } = selectedPathRef.current
+        const now = Date.now()
+        if (now - lastDeleteRef.current < 500) {
+          // Double-delete: remove entire path
+          const pathId = wallPaths[pathIdx]?.id
+          if (pathId && onUpdateWallPath) {
+            // Remove path by setting empty points (BuilderApp can filter these out)
+            onUpdateWallPath(pathId, [])
+          }
+          selectedPathRef.current = null
+          lastDeleteRef.current = 0
+        } else {
+          // Single delete: remove one point
+          lastDeleteRef.current = now
+          const path = wallPaths[pathIdx]
+          if (path && path.points.length > 3 && onUpdateWallPath) {
+            const newPts = path.points.filter((_, i) => i !== pointIdx)
+            onUpdateWallPath(path.id, newPts)
+          } else if (path && path.points.length <= 3 && onUpdateWallPath) {
+            // Too few points — delete whole path
+            onUpdateWallPath(path.id, [])
+            selectedPathRef.current = null
+          }
+        }
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [penPoints.length])
+  }, [penPoints.length, penMode, wallPaths, onUpdateWallPath])
 
   // R key rotates stairs when stairs tool is active
   useEffect(() => {
@@ -1479,40 +1512,44 @@ export default function FloorPlanPage({
           saveUndoSnapshot()
           setEditingPathIdx(bestPath)
           setEditingPointIdx(bestPt)
+          selectedPathRef.current = { pathIdx: bestPath, pointIdx: bestPt }
           const pathId = wallPaths[bestPath].id
           const canvas = canvasRef.current
           canvas.style.cursor = 'grabbing'
+          let lastSnapX = wallPaths[bestPath].points[bestPt].x
+          let lastSnapY = wallPaths[bestPath].points[bestPt].y
+          let rafId = null
           const handleEditMove = (ev) => {
             const r2 = canvas.getBoundingClientRect()
             const mx = (ev.clientX - r2.left - offsetX) / cellSize
             const my = (ev.clientY - r2.top - offsetY) / cellSize
             const snapX = Math.round(mx * 4) / 4
             const snapY = Math.round(my * 4) / 4
-            // Update the point in the wallPath
-            if (onUpdateWallPath) {
-              const newPts = wallPaths[bestPath].points.map((p, i) =>
-                i === bestPt ? { ...p, x: snapX, y: snapY } : p
-              )
-              onUpdateWallPath(pathId, newPts)
-            }
+            if (snapX === lastSnapX && snapY === lastSnapY) return // no change
+            lastSnapX = snapX; lastSnapY = snapY
+            // Throttle to one state update per frame
+            if (rafId) return
+            rafId = requestAnimationFrame(() => {
+              rafId = null
+              if (onUpdateWallPath) {
+                const newPts = wallPaths[bestPath].points.map((p, i) =>
+                  i === bestPt ? { ...p, x: lastSnapX, y: lastSnapY } : p
+                )
+                onUpdateWallPath(pathId, newPts)
+              }
+            })
           }
           const handleEditUp = () => {
+            if (rafId) cancelAnimationFrame(rafId)
             canvas.style.cursor = ''
             setEditingPathIdx(null)
             setEditingPointIdx(null)
-            // Re-fill cells from the updated path
-            if (onUpdateWallPath && wallPaths[bestPath]) {
-              const pts = wallPaths[bestPath].points
-              // Regenerate curveWalls line segments
-              if (onAddCurveWalls) {
-                // Remove old lines for this path, add new ones
-                // For now just add new lines (old ones will be stale but harmless)
-                const lines = pts.map((p, i) => {
-                  const next = pts[(i + 1) % pts.length]
-                  return { type: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y }
-                })
-                onAddCurveWalls(lines)
-              }
+            // Final commit with latest position
+            if (onUpdateWallPath) {
+              const newPts = wallPaths[bestPath].points.map((p, i) =>
+                i === bestPt ? { ...p, x: lastSnapX, y: lastSnapY } : p
+              )
+              onUpdateWallPath(pathId, newPts)
             }
             window.removeEventListener('pointermove', handleEditMove)
             window.removeEventListener('pointerup', handleEditUp)
