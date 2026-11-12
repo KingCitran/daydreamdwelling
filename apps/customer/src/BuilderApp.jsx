@@ -1281,6 +1281,38 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
           curveWalls={curveWalls}
           floorColor={floorColor} wallColor={wallColor}
           onToggleCell={toggleCell}
+          onBulkAddCells={(cellList) => {
+            setCells(prev => {
+              const next = new Set(prev)
+              for (const [c, r] of cellList) next.add(`${c},${r}`)
+              return next
+            })
+          }}
+          onBulkRemoveCells={(cellList) => {
+            setCells(prev => {
+              const next = new Set(prev)
+              for (const [c, r] of cellList) next.delete(`${c},${r}`)
+              return next
+            })
+            // Clean up orphaned walls/doors in removed area
+            const removed = new Set(cellList.map(([c, r]) => `${c},${r}`))
+            setInternalWalls(prev => {
+              const next = new Set(prev)
+              for (const ek of next) {
+                const sep = ek.lastIndexOf(':')
+                if (removed.has(ek.slice(0, sep))) next.delete(ek)
+              }
+              return next
+            })
+            setDoorOpenings(prev => {
+              const next = new Set(prev)
+              for (const ek of next) {
+                const sep = ek.lastIndexOf(':')
+                if (removed.has(ek.slice(0, sep))) next.delete(ek)
+              }
+              return next
+            })
+          }}
           onRestoreSnapshot={(snap) => {
             setCells(snap.cells)
             setInternalWalls(snap.internalWalls)

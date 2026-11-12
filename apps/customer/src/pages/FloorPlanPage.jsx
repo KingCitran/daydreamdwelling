@@ -157,7 +157,8 @@ export default function FloorPlanPage({
   onAddStairs, onRemoveStairs, onAddDoor, onRemoveDoor, onAddExteriorDoor, onSetDoorStyle, onMoveDoor,
   onAddCurveWalls,  // (curveDefs[]) => void — store curve metadata for smooth 3D walls
   onAddWallPath,    // (wallPath) => void — store pen tool path for smooth 3D walls
-  onBulkAddCells,
+  onBulkAddCells,    // ([[c,r], ...]) => void — add multiple cells at once
+  onBulkRemoveCells, // ([[c,r], ...]) => void — remove multiple cells + cleanup walls
   roomZoneLabels, onSetZoneLabel,
   onEditZone,
   onAddFloor,  // ('above' | 'below', count?) => void — create empty floor(s)
@@ -207,6 +208,7 @@ export default function FloorPlanPage({
   // Pen tool state
   const [penPoints, setPenPoints] = useState([])  // [{ x, y }, ...] — current path being drawn
   const [penHover, setPenHover] = useState(null)   // { x, y } — cursor position for preview line
+  const [penMode, setPenMode] = useState('add')    // 'add' | 'subtract'
   // Background image for tracing
   const [bgImage, setBgImage] = useState(null)  // { img: HTMLImageElement, opacity: 0.4 }
   const [bgScale, setBgScale] = useState(1)
@@ -927,8 +929,9 @@ export default function FloorPlanPage({
     // ── Pen tool path rendering ──
     if (penPoints.length > 0) {
       const pts = penPoints
+      const isSubtract = penMode === 'subtract'
       // Draw placed segments
-      ctx.strokeStyle = '#60c0ff'
+      ctx.strokeStyle = isSubtract ? '#ff6060' : '#60c0ff'
       ctx.lineWidth = Math.max(2, cellSize * 0.08)
       ctx.setLineDash([])
       ctx.beginPath()
@@ -939,7 +942,7 @@ export default function FloorPlanPage({
 
       // Preview line from last point to cursor
       if (penHover && tool === 'pen') {
-        ctx.strokeStyle = '#60c0ff80'
+        ctx.strokeStyle = isSubtract ? '#ff606080' : '#60c0ff80'
         ctx.setLineDash([cellSize * 0.15, cellSize * 0.1])
         ctx.beginPath()
         ctx.moveTo(offsetX + pts[pts.length - 1].x * cellSize, offsetY + pts[pts.length - 1].y * cellSize)
@@ -955,13 +958,24 @@ export default function FloorPlanPage({
         ctx.setLineDash([])
       }
 
+      // Fill preview — shows what area will be added/subtracted
+      if (pts.length >= 3) {
+        ctx.fillStyle = isSubtract ? 'rgba(255,60,60,0.15)' : 'rgba(60,180,255,0.1)'
+        ctx.beginPath()
+        ctx.moveTo(offsetX + pts[0].x * cellSize, offsetY + pts[0].y * cellSize)
+        for (let i = 1; i < pts.length; i++)
+          ctx.lineTo(offsetX + pts[i].x * cellSize, offsetY + pts[i].y * cellSize)
+        ctx.closePath()
+        ctx.fill()
+      }
+
       // Draw point dots
       for (let i = 0; i < pts.length; i++) {
         const px = offsetX + pts[i].x * cellSize, py = offsetY + pts[i].y * cellSize
         const isFirst = i === 0 && pts.length >= 3
         ctx.beginPath()
         ctx.arc(px, py, isFirst ? Math.max(5, cellSize * 0.2) : Math.max(3, cellSize * 0.12), 0, Math.PI * 2)
-        ctx.fillStyle = isFirst ? '#ff8040' : '#60c0ff'
+        ctx.fillStyle = isFirst ? '#ff8040' : (isSubtract ? '#ff6060' : '#60c0ff')
         ctx.fill()
         if (isFirst) { ctx.strokeStyle = '#ff6020'; ctx.lineWidth = 2; ctx.stroke() }
       }
@@ -1400,18 +1414,17 @@ export default function FloorPlanPage({
         const first = penPoints[0]
         const dist = Math.sqrt((sx - first.x) ** 2 + (sy - first.y) ** 2)
         if (dist < 0.75) {
-          // Close the path → create room
+          // Close the path → add or subtract cells
           saveUndoSnapshot()
           const pts = penPoints
           // Scan-line fill: find all cells whose center is inside the polygon
-          const newCells = []
+          const hitCells = []
           const minX = Math.floor(Math.min(...pts.map(p => p.x)))
           const maxX = Math.ceil(Math.max(...pts.map(p => p.x)))
           const minY = Math.floor(Math.min(...pts.map(p => p.y)))
           const maxY = Math.ceil(Math.max(...pts.map(p => p.y)))
           for (let c = minX; c <= maxX; c++) {
             for (let r = minY; r <= maxY; r++) {
-              // Point-in-polygon test (ray casting) for cell center
               const tx = c + 0.5, ty = r + 0.5
               let inside = false
               for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
@@ -1420,23 +1433,28 @@ export default function FloorPlanPage({
                   inside = !inside
               }
               if (inside && c >= 0 && r >= 0 && c < gridW && r < gridD)
-                newCells.push([c, r])
+                hitCells.push([c, r])
             }
           }
-          // Add cells
-          for (const [c, r] of newCells) {
-            if (!cells.has(`${c},${r}`)) onToggleCell(c, r)
-          }
-          // Store wallPath for smooth 3D rendering
-          const wallPath = { id: `path_${Date.now()}`, points: pts.map(p => ({ ...p })), closed: true }
-          if (onAddWallPath) onAddWallPath(wallPath)
-          // Also generate curveWalls line segments for each edge
-          if (onAddCurveWalls) {
-            const lines = pts.map((p, i) => {
-              const next = pts[(i + 1) % pts.length]
-              return { type: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y }
-            })
-            onAddCurveWalls(lines)
+          if (penMode === 'subtract') {
+            // Bulk remove cells inside the polygon
+            const toRemove = hitCells.filter(([c, r]) => cells.has(`${c},${r}`))
+            if (toRemove.length > 0 && onBulkRemoveCells) onBulkRemoveCells(toRemove)
+          } else {
+            // Bulk add cells inside the polygon
+            const toAdd = hitCells.filter(([c, r]) => !cells.has(`${c},${r}`))
+            if (toAdd.length > 0 && onBulkAddCells) onBulkAddCells(toAdd)
+            // Store wallPath for smooth 3D rendering
+            const wallPath = { id: `path_${Date.now()}`, points: pts.map(p => ({ ...p })), closed: true }
+            if (onAddWallPath) onAddWallPath(wallPath)
+            // Generate curveWalls line segments for each edge
+            if (onAddCurveWalls) {
+              const lines = pts.map((p, i) => {
+                const next = pts[(i + 1) % pts.length]
+                return { type: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y }
+              })
+              onAddCurveWalls(lines)
+            }
           }
           setPenPoints([])
           setPenHover(null)
@@ -1461,11 +1479,8 @@ export default function FloorPlanPage({
       }
       const handleShapeUp = (ev) => {
         const shapeResult = generateShapeCells(activeShape, startC, startR, shapeSize)
-        for (const [c, r] of shapeResult.cells) {
-          if (c >= 0 && r >= 0 && c < gridW && r < gridD && !cells.has(`${c},${r}`))
-            onToggleCell(c, r)
-        }
-        // Store curve definitions for smooth 3D wall rendering
+        const toAdd = shapeResult.cells.filter(([c, r]) => c >= 0 && r >= 0 && c < gridW && r < gridD && !cells.has(`${c},${r}`))
+        if (toAdd.length > 0 && onBulkAddCells) onBulkAddCells(toAdd)
         if (shapeResult.curves.length > 0 && onAddCurveWalls) {
           onAddCurveWalls(shapeResult.curves)
         }
@@ -2043,6 +2058,24 @@ export default function FloorPlanPage({
         </div>
 
         {/* Shape stamps — visible when Floor Shape tool is active */}
+        {tool === 'pen' && (
+          <div style={{ padding: '2px 8px 4px', flexShrink: 0 }}>
+            <div style={{ fontSize: 9, color: '#505070', marginBottom: 3, fontWeight: 600 }}>PEN MODE</div>
+            <div style={{ display: 'flex', gap: 3 }}>
+              {[{ id: 'add', label: '＋ Add', color: '#60c0ff' }, { id: 'subtract', label: '− Subtract', color: '#ff6060' }].map(m => (
+                <button key={m.id} onClick={() => setPenMode(m.id)} style={{
+                  padding: '4px 10px', borderRadius: 4, border: `1px solid ${penMode === m.id ? m.color + '60' : '#2a2a40'}`, fontSize: 10,
+                  background: penMode === m.id ? m.color + '20' : '#12122a', color: penMode === m.id ? m.color : '#606080',
+                  cursor: 'pointer', fontFamily: 'inherit', fontWeight: penMode === m.id ? 700 : 400,
+                }}>{m.label}</button>
+              ))}
+            </div>
+            <div style={{ fontSize: 9, color: '#404060', marginTop: 4, lineHeight: 1.4 }}>
+              {penMode === 'add' ? 'Click to place points. Close shape to add floor area.' : 'Draw a shape to cut out floor area.'}
+              <br/>Backspace = undo point · Escape = cancel
+            </div>
+          </div>
+        )}
         {tool === 'shape' && (
           <div style={{ padding: '2px 8px 4px', flexShrink: 0 }}>
             <div style={{ fontSize: 9, color: '#505070', marginBottom: 3, fontWeight: 600 }}>SHAPE STAMPS</div>
