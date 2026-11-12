@@ -1272,8 +1272,12 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
         <FloorPlanPage
           gridW={gridW} gridD={gridD} cells={cells}
           internalWalls={internalWalls} doorOpenings={doorOpenings} items={items}
+          wallPaths={wallPaths}
           onAddWallPath={(path) => {
             setWallPaths(prev => [...prev, path])
+          }}
+          onUpdateWallPath={(pathId, newPoints) => {
+            setWallPaths(prev => prev.map(p => p.id === pathId ? { ...p, points: newPoints } : p))
           }}
           onAddCurveWalls={(newCurves) => {
             setCurveWalls(prev => [...prev, ...newCurves.map((c, i) => ({ ...c, id: `curve_${Date.now()}_${i}` }))])
@@ -1312,6 +1316,16 @@ export default function BuilderApp({ shopBuilderSellerId = null, exploreRoomId =
               }
               return next
             })
+            // Remove curveWalls that overlap with removed cells so 3D renders the actual shape
+            setCurveWalls(prev => prev.filter(cv => {
+              if (cv.type === 'circle') {
+                for (const [c, r] of cellList) {
+                  const dist = Math.sqrt((c + 0.5 - cv.cx) ** 2 + (r + 0.5 - cv.cy) ** 2)
+                  if (dist <= cv.radius + 0.5) return false // cell was inside this curve → remove it
+                }
+              }
+              return true
+            }))
           }}
           onRestoreSnapshot={(snap) => {
             setCells(snap.cells)

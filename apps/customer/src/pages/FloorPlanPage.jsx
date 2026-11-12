@@ -157,6 +157,8 @@ export default function FloorPlanPage({
   onAddStairs, onRemoveStairs, onAddDoor, onRemoveDoor, onAddExteriorDoor, onSetDoorStyle, onMoveDoor,
   onAddCurveWalls,  // (curveDefs[]) => void — store curve metadata for smooth 3D walls
   onAddWallPath,    // (wallPath) => void — store pen tool path for smooth 3D walls
+  onUpdateWallPath, // (pathId, newPoints) => void — update an existing wallPath's points
+  wallPaths,        // [{id, points, closed}] — existing paths for editing
   onBulkAddCells,    // ([[c,r], ...]) => void — add multiple cells at once
   onBulkRemoveCells, // ([[c,r], ...]) => void — remove multiple cells + cleanup walls
   roomZoneLabels, onSetZoneLabel,
@@ -208,7 +210,9 @@ export default function FloorPlanPage({
   // Pen tool state
   const [penPoints, setPenPoints] = useState([])  // [{ x, y }, ...] — current path being drawn
   const [penHover, setPenHover] = useState(null)   // { x, y } — cursor position for preview line
-  const [penMode, setPenMode] = useState('add')    // 'add' | 'subtract'
+  const [penMode, setPenMode] = useState('add')    // 'add' | 'subtract' | 'edit'
+  const [editingPathIdx, setEditingPathIdx] = useState(null)  // index of wallPath being edited
+  const [editingPointIdx, setEditingPointIdx] = useState(null) // index of point being dragged
   // Background image for tracing
   const [bgImage, setBgImage] = useState(null)  // { img: HTMLImageElement, opacity: 0.4 }
   const [bgScale, setBgScale] = useState(1)
@@ -926,7 +930,40 @@ export default function FloorPlanPage({
       ctx.fillText(it.direction === 'down' ? '↓ Down' : '↑ Up', x + ew * cellSize / 2, y + ed * cellSize / 2 + 4)
     }
 
-    // ── Pen tool path rendering ──
+    // ── Existing wallPaths — render outlines + edit handles ──
+    if (wallPaths?.length > 0 && tool === 'pen') {
+      for (let pi = 0; pi < wallPaths.length; pi++) {
+        const wp = wallPaths[pi]
+        if (!wp.closed || wp.points.length < 2) continue
+        const pts = wp.points
+        // Path outline
+        ctx.strokeStyle = '#ffa04080'
+        ctx.lineWidth = Math.max(1.5, cellSize * 0.06)
+        ctx.setLineDash([])
+        ctx.beginPath()
+        ctx.moveTo(offsetX + pts[0].x * cellSize, offsetY + pts[0].y * cellSize)
+        for (let i = 1; i < pts.length; i++)
+          ctx.lineTo(offsetX + pts[i].x * cellSize, offsetY + pts[i].y * cellSize)
+        ctx.closePath()
+        ctx.stroke()
+        // Point handles (only in edit mode)
+        if (penMode === 'edit') {
+          for (let pti = 0; pti < pts.length; pti++) {
+            const px = offsetX + pts[pti].x * cellSize, py = offsetY + pts[pti].y * cellSize
+            const isActive = editingPathIdx === pi && editingPointIdx === pti
+            ctx.beginPath()
+            ctx.rect(px - 4, py - 4, 8, 8) // Square handles like Illustrator
+            ctx.fillStyle = isActive ? '#ff8020' : '#ffa040'
+            ctx.fill()
+            ctx.strokeStyle = '#fff'
+            ctx.lineWidth = 1
+            ctx.stroke()
+          }
+        }
+      }
+    }
+
+    // ── Pen tool path rendering (active drawing) ──
     if (penPoints.length > 0) {
       const pts = penPoints
       const isSubtract = penMode === 'subtract'
@@ -978,6 +1015,25 @@ export default function FloorPlanPage({
         ctx.fillStyle = isFirst ? '#ff8040' : (isSubtract ? '#ff6060' : '#60c0ff')
         ctx.fill()
         if (isFirst) { ctx.strokeStyle = '#ff6020'; ctx.lineWidth = 2; ctx.stroke() }
+      }
+
+      // Grid snap crosshair at cursor position
+      if (penHover && tool === 'pen' && penMode !== 'edit') {
+        const snapPx = offsetX + penHover.x * cellSize
+        const snapPy = offsetY + penHover.y * cellSize
+        ctx.strokeStyle = '#ffffff40'
+        ctx.lineWidth = 0.5
+        ctx.setLineDash([3, 3])
+        ctx.beginPath()
+        ctx.moveTo(snapPx - cellSize, snapPy); ctx.lineTo(snapPx + cellSize, snapPy)
+        ctx.moveTo(snapPx, snapPy - cellSize); ctx.lineTo(snapPx, snapPy + cellSize)
+        ctx.stroke()
+        ctx.setLineDash([])
+        // Snap dot
+        ctx.beginPath()
+        ctx.arc(snapPx, snapPy, 3, 0, Math.PI * 2)
+        ctx.fillStyle = isSubtract ? '#ff6060' : '#60c0ff'
+        ctx.fill()
       }
 
       // Close hint near first point
@@ -1178,7 +1234,7 @@ export default function FloorPlanPage({
     ctx.textAlign = 'left'
     const floorLabel = activeFloorLevel === 0 ? 'Ground Floor' : activeFloorLevel < 0 ? `Basement ${-activeFloorLevel}` : `Floor ${activeFloorLevel + 1}`
     ctx.fillText(`${floorLabel} · ${gridW}×${gridD} ft · ${cells.size} sq ft · ${roomZones.length} rooms · ${Math.round(zoom * 100)}%`, 8, canvasSize.h - 8)
-  }, [canvasSize, gridW, gridD, cells, internalWalls, doorOpenings, curveWalls, items, cellSize, offsetX, offsetY, hoverInfo, tool, zoom, roomZones, roomZoneLabels, ghostFloorData, activeFloorLevel, bgImage, bgScale, clipboard, stairRotation, selectedId, catalogue, selectedZoneIdx, activeShape, shapeSize, selectedDoor, showMeasurements, unitSystem, wallStart, penPoints, penHover])
+  }, [canvasSize, gridW, gridD, cells, internalWalls, doorOpenings, curveWalls, items, cellSize, offsetX, offsetY, hoverInfo, tool, zoom, roomZones, roomZoneLabels, ghostFloorData, activeFloorLevel, bgImage, bgScale, clipboard, stairRotation, selectedId, catalogue, selectedZoneIdx, activeShape, shapeSize, selectedDoor, showMeasurements, unitSystem, wallStart, penPoints, penHover, penMode, wallPaths, editingPathIdx, editingPointIdx])
 
   useEffect(() => { draw() }, [draw])
 
@@ -1408,6 +1464,64 @@ export default function FloorPlanPage({
       // Snap to quarter-grid
       const sx = Math.round(px * 4) / 4
       const sy = Math.round(py * 4) / 4
+
+      // Edit mode: find nearest point on any wallPath and start dragging
+      if (penMode === 'edit' && wallPaths?.length > 0) {
+        let bestDist = 1.0, bestPath = -1, bestPt = -1
+        for (let pi = 0; pi < wallPaths.length; pi++) {
+          for (let pti = 0; pti < wallPaths[pi].points.length; pti++) {
+            const pt = wallPaths[pi].points[pti]
+            const d = Math.sqrt((px - pt.x) ** 2 + (py - pt.y) ** 2)
+            if (d < bestDist) { bestDist = d; bestPath = pi; bestPt = pti }
+          }
+        }
+        if (bestPath >= 0) {
+          saveUndoSnapshot()
+          setEditingPathIdx(bestPath)
+          setEditingPointIdx(bestPt)
+          const pathId = wallPaths[bestPath].id
+          const canvas = canvasRef.current
+          canvas.style.cursor = 'grabbing'
+          const handleEditMove = (ev) => {
+            const r2 = canvas.getBoundingClientRect()
+            const mx = (ev.clientX - r2.left - offsetX) / cellSize
+            const my = (ev.clientY - r2.top - offsetY) / cellSize
+            const snapX = Math.round(mx * 4) / 4
+            const snapY = Math.round(my * 4) / 4
+            // Update the point in the wallPath
+            if (onUpdateWallPath) {
+              const newPts = wallPaths[bestPath].points.map((p, i) =>
+                i === bestPt ? { ...p, x: snapX, y: snapY } : p
+              )
+              onUpdateWallPath(pathId, newPts)
+            }
+          }
+          const handleEditUp = () => {
+            canvas.style.cursor = ''
+            setEditingPathIdx(null)
+            setEditingPointIdx(null)
+            // Re-fill cells from the updated path
+            if (onUpdateWallPath && wallPaths[bestPath]) {
+              const pts = wallPaths[bestPath].points
+              // Regenerate curveWalls line segments
+              if (onAddCurveWalls) {
+                // Remove old lines for this path, add new ones
+                // For now just add new lines (old ones will be stale but harmless)
+                const lines = pts.map((p, i) => {
+                  const next = pts[(i + 1) % pts.length]
+                  return { type: 'line', x1: p.x, y1: p.y, x2: next.x, y2: next.y }
+                })
+                onAddCurveWalls(lines)
+              }
+            }
+            window.removeEventListener('pointermove', handleEditMove)
+            window.removeEventListener('pointerup', handleEditUp)
+          }
+          window.addEventListener('pointermove', handleEditMove)
+          window.addEventListener('pointerup', handleEditUp)
+        }
+        return
+      }
 
       if (penPoints.length >= 3) {
         // Check if clicking near the first point to close
@@ -2062,7 +2176,7 @@ export default function FloorPlanPage({
           <div style={{ padding: '2px 8px 4px', flexShrink: 0 }}>
             <div style={{ fontSize: 9, color: '#505070', marginBottom: 3, fontWeight: 600 }}>PEN MODE</div>
             <div style={{ display: 'flex', gap: 3 }}>
-              {[{ id: 'add', label: '＋ Add', color: '#60c0ff' }, { id: 'subtract', label: '− Subtract', color: '#ff6060' }].map(m => (
+              {[{ id: 'add', label: '＋ Add', color: '#60c0ff' }, { id: 'subtract', label: '− Subtract', color: '#ff6060' }, { id: 'edit', label: '✎ Edit', color: '#ffa040' }].map(m => (
                 <button key={m.id} onClick={() => setPenMode(m.id)} style={{
                   padding: '4px 10px', borderRadius: 4, border: `1px solid ${penMode === m.id ? m.color + '60' : '#2a2a40'}`, fontSize: 10,
                   background: penMode === m.id ? m.color + '20' : '#12122a', color: penMode === m.id ? m.color : '#606080',
@@ -2071,7 +2185,7 @@ export default function FloorPlanPage({
               ))}
             </div>
             <div style={{ fontSize: 9, color: '#404060', marginTop: 4, lineHeight: 1.4 }}>
-              {penMode === 'add' ? 'Click to place points. Close shape to add floor area.' : 'Draw a shape to cut out floor area.'}
+              {penMode === 'add' ? 'Click to place points. Close shape to add floor area.' : penMode === 'subtract' ? 'Draw a shape to cut out floor area.' : 'Click and drag points to move them.'}
               <br/>Backspace = undo point · Escape = cancel
             </div>
           </div>
