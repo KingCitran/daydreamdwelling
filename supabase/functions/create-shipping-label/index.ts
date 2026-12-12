@@ -17,6 +17,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
 import { sendEmail, shippingNotificationEmail, trackingUrlFor } from '../_shared/emails.ts'
+import { checkRateLimit, clientIp, rateLimitResponse } from '../_shared/rateLimit.ts'
 
 const SHIPPO_API = 'https://api.goshippo.com'
 
@@ -27,6 +28,10 @@ const corsHeaders = {
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+
+  // Rate limit: 10 label purchases per minute per IP (sellers batch-buying)
+  const { allowed } = checkRateLimit(clientIp(req), 10, 60_000)
+  if (!allowed) return rateLimitResponse(corsHeaders)
 
   try {
     const { orderItemId, parcel } = await req.json()

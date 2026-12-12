@@ -230,6 +230,24 @@ export function trackingUrlFor(carrier: string | null | undefined, trackingNumbe
   return null
 }
 
+/** Welcome email — fires when a new profile is created (signup). */
+export function welcomeEmail(displayName: string | null): { subject: string; html: string } {
+  const subject = "Welcome to DaydreamDwelling."
+  const name = displayName ? escapeHtml(displayName) : 'there'
+  const body = `
+    <p style="margin:0 0 16px;">Hi ${name}. Welcome — I'm glad you're here.</p>
+    <p style="margin:0 0 16px;">DaydreamDwelling is a place where rooms come to life. You can browse handmade furniture and decor from independent sellers, design rooms in our 3D builder, and discover things made with real care.</p>
+    <p style="margin:0 0 16px;">A few things you can do right away:</p>
+    <table width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;">
+      <tr><td style="padding:8px 0;color:#c0b0e8;font-size:14px;">✦ <strong style="color:#e0d9ff;">Build a room</strong> — drag, place, and light up your dream space</td></tr>
+      <tr><td style="padding:8px 0;color:#c0b0e8;font-size:14px;">✦ <strong style="color:#e0d9ff;">Browse the shop</strong> — real products from real makers</td></tr>
+      <tr><td style="padding:8px 0;color:#c0b0e8;font-size:14px;">✦ <strong style="color:#e0d9ff;">Enter a contest</strong> — design competitions with prizes</td></tr>
+    </table>
+    <p style="margin:0 0 16px;">If you ever need anything, just reply to this email. I read them all.</p>
+    <a href="https://daydreamdwelling.com?builder=1" style="display:inline-block;padding:14px 28px;margin:4px 0 8px;background:linear-gradient(135deg,#4a3a7a 0%,#7a4aaa 100%);border:1px solid rgba(154,122,238,0.5);border-radius:10px;color:#e8e0ff;font-size:14px;font-weight:600;text-decoration:none;letter-spacing:0.2px;">Start building →</a>`
+  return { subject, html: wispyLayout({ headline: "Welcome. Let's make something.", body, preheader: "Your DaydreamDwelling account is ready." }) }
+}
+
 function escapeHtml(s: string): string {
   return String(s ?? '')
     .replaceAll('&', '&amp;')

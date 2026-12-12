@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { ITEM_CATALOGUE } from '../data/items'
 import useCheckout from '../hooks/useCheckout'
 import { useTheme } from '@shared/ThemeProvider'
@@ -23,6 +23,33 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
   const [rate,    setRate]    = useState(null)
   const [rateBusy, setRateBusy] = useState(false)
   const [rateErr,  setRateErr]  = useState(null)
+  const [saveAddr, setSaveAddr] = useState(true)
+
+  // Autofill from saved profile address
+  useEffect(() => {
+    ;(async () => {
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) return
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('display_name, ship_to_name, ship_to_street1, ship_to_street2, ship_to_city, ship_to_state, ship_to_zip, ship_to_country')
+        .eq('id', user.id)
+        .single()
+      if (profile?.ship_to_street1) {
+        setAddress(a => ({
+          ...a,
+          name:        profile.ship_to_name || profile.display_name || a.name,
+          line1:       profile.ship_to_street1 || a.line1,
+          line2:       profile.ship_to_street2 || '',
+          city:        profile.ship_to_city || a.city,
+          state:       profile.ship_to_state || a.state,
+          postal_code: profile.ship_to_zip || a.postal_code,
+          country:     profile.ship_to_country || 'US',
+        }))
+      }
+      if (user.email) setAddress(a => ({ ...a, email: a.email || user.email }))
+    })()
+  }, [])
 
   const { startCheckout, loading, error } = useCheckout({ cart, catalogue, roomName, shipping: rate, address })
 
@@ -38,10 +65,6 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
       body: { items, address },
     })
     setRateBusy(false)
-    // supabase-js wraps non-2xx responses in fnErr but doesn't auto-parse the
-    // function's JSON body. Try to read the real {error: ...} from
-    // fnErr.context so buyers see "this seller can't accept orders yet"
-    // instead of "Edge Function returned a non-2xx status code".
     let serverMessage = data?.error || null
     if (fnErr && !serverMessage) {
       try {
@@ -57,9 +80,24 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
       return
     }
     setRate(data)
+    // Save address to profile if opted in
+    if (saveAddr) {
+      supabase.auth.getUser().then(({ data: { user } }) => {
+        if (!user) return
+        supabase.from('profiles').update({
+          ship_to_name:    address.name || null,
+          ship_to_street1: address.line1,
+          ship_to_street2: address.line2 || null,
+          ship_to_city:    address.city,
+          ship_to_state:   address.state,
+          ship_to_zip:     address.postal_code,
+          ship_to_country: address.country || 'US',
+        }).eq('id', user.id).then(() => {})
+      })
+    }
   }
 
-  const shippingCost = rate ? Math.round(parseFloat(rate.amount) * 100) / 100 : 0
+  const shippingCost = rate ? Math.round(parseFloat(rate.totalAmount ?? rate.amount) * 100) / 100 : 0
   const total = itemsTotal + shippingCost
 
   return (
@@ -107,28 +145,62 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
             </div>
 
             {!rate && (
-              <button
-                style={{ ...st.rateBtn, opacity: addressComplete ? 1 : 0.5, cursor: addressComplete ? 'pointer' : 'default' }}
-                onClick={fetchRate}
-                disabled={!addressComplete || rateBusy}
-              >
-                {rateBusy ? 'Calculating shipping…' : 'Calculate shipping →'}
-              </button>
+              <>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: t.textSoft, cursor: 'pointer', marginTop: 2 }}>
+                  <input type="checkbox" checked={saveAddr} onChange={e => setSaveAddr(e.target.checked)} style={{ accentColor: t.accent }} />
+                  Save this address for faster checkout next time
+                </label>
+                <button
+                  style={{ ...st.rateBtn, opacity: addressComplete ? 1 : 0.5, cursor: addressComplete ? 'pointer' : 'default' }}
+                  onClick={fetchRate}
+                  disabled={!addressComplete || rateBusy}
+                >
+                  {rateBusy ? 'Calculating shipping…' : 'Calculate shipping →'}
+                </button>
+              </>
             )}
             {rateErr && <p style={st.error}>{rateErr}</p>}
             {rate && (
               <div style={st.rateBlock}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>
-                    <strong>{rate.carrier}</strong> {rate.service}
-                    {rate.estimatedDays != null && <span style={{ color: t.textSoft, marginLeft: 6, fontSize: 11 }}>· est. {rate.estimatedDays} day{rate.estimatedDays === 1 ? '' : 's'}</span>}
-                  </span>
-                  <span style={{ fontWeight: 600 }}>${parseFloat(rate.amount).toFixed(2)}</span>
-                </div>
-                {cart.length > 1 && (
-                  <div style={st.bundleNote}>
-                    Calculated for one combined package — your seller may ship multiple items together when they fit.
-                  </div>
+                {(rate.sellers?.length ?? 0) > 1 ? (
+                  /* Multi-seller: show per-seller breakdown */
+                  <>
+                    {rate.sellers.map(s => (
+                      <div key={s.sellerId} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                        <span style={{ fontSize: 12 }}>
+                          <strong>{s.storeName}</strong>
+                          <span style={{ color: t.textSoft, marginLeft: 6, fontSize: 11 }}>
+                            {s.carrier} {s.service}
+                            {s.estimatedDays != null && ` · est. ${s.estimatedDays}d`}
+                          </span>
+                        </span>
+                        <span style={{ fontSize: 12, fontWeight: 600 }}>${parseFloat(s.amount).toFixed(2)}</span>
+                      </div>
+                    ))}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 6, borderTop: `1px dashed ${t.surfaceBorder}`, marginTop: 2 }}>
+                      <span style={{ fontWeight: 600 }}>Shipping total</span>
+                      <span style={{ fontWeight: 700 }}>${parseFloat(rate.totalAmount).toFixed(2)}</span>
+                    </div>
+                    <div style={st.bundleNote}>
+                      Ships in {rate.sellers.length} separate packages from different sellers.
+                    </div>
+                  </>
+                ) : (
+                  /* Single seller */
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>
+                        <strong>{rate.carrier}</strong> {rate.service}
+                        {rate.estimatedDays != null && <span style={{ color: t.textSoft, marginLeft: 6, fontSize: 11 }}>· est. {rate.estimatedDays} day{rate.estimatedDays === 1 ? '' : 's'}</span>}
+                      </span>
+                      <span style={{ fontWeight: 600 }}>${parseFloat(rate.amount).toFixed(2)}</span>
+                    </div>
+                    {cart.length > 1 && (
+                      <div style={st.bundleNote}>
+                        Calculated for one combined package — your seller may ship multiple items together when they fit.
+                      </div>
+                    )}
+                  </>
                 )}
                 <button style={st.changeAddrLink} onClick={() => setRate(null)}>Change address</button>
               </div>

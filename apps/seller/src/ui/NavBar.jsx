@@ -17,6 +17,7 @@ const NAV_ITEMS = [
   { key: 'discounts',     label: 'Discounts',     icon: 'discounts' },
   { key: 'promoted',      label: 'Promoted',      icon: 'promoted' },
   { key: 'tools',         label: 'Tools',         icon: 'tools' },
+  { key: 'getting-started', label: 'Getting Started', icon: 'help' },
   { key: 'settings',      label: 'Settings',      icon: 'settings' },
 ]
 

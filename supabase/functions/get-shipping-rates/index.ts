@@ -13,6 +13,7 @@
 // Env vars: SHIPPO_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
+import { checkRateLimit, clientIp, rateLimitResponse } from '../_shared/rateLimit.ts'
 
 const SHIPPO_API = 'https://api.goshippo.com'
 
@@ -25,6 +26,10 @@ interface CartItem { typeKey: string; sellerId?: string | null; qty: number; uni
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+
+  // Rate limit: 10 shipping rate quotes per minute per IP
+  const { allowed } = checkRateLimit(clientIp(req), 10, 60_000)
+  if (!allowed) return rateLimitResponse(corsHeaders)
 
   try {
     // AUTH GATE — without this, anyone on the internet can spam Shippo rate
@@ -82,115 +87,152 @@ Deno.serve(async (req) => {
       return json({ error: 'Address is missing required fields (line1, city, postal_code)' }, 400)
     }
 
-    // Pick the first item's seller as the source of the ship-from address.
-    // v1 only supports single-seller shipments; will need to fan out per seller
-    // when multi-seller carts become real.
-    const sellerId = items.find(i => i.sellerId)?.sellerId
-    if (!sellerId) return json({ error: 'No seller on cart items — cannot quote shipping' }, 400)
+    // ────────────────────────────────────────────────────────────────
+    // RESOLVE SELLERS — each cart item may have a sellerId from the
+    // frontend, or we need to look it up from products by type_key.
+    // ────────────────────────────────────────────────────────────────
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-    const { data: seller, error: sellerErr } = await adminClient
+    // Look up product rows for both UUID and type_key items in one pass
+    const allTypeKeys = [...new Set(items.map(i => i.typeKey).filter(Boolean))]
+    const uuidKeys   = allTypeKeys.filter(k => UUID_RE.test(k))
+    const stringKeys = allTypeKeys.filter(k => !UUID_RE.test(k))
+
+    interface ProductRow { id: string; seller_id: string; type_key: string; weight_oz: number; length_in: number; width_in: number; height_in: number }
+    const productsByKey = new Map<string, ProductRow>()
+    if (uuidKeys.length) {
+      const { data } = await adminClient.from('products').select('id, seller_id, type_key, weight_oz, length_in, width_in, height_in').in('id', uuidKeys)
+      for (const p of (data ?? []) as ProductRow[]) productsByKey.set(p.id, p)
+    }
+    if (stringKeys.length) {
+      const { data } = await adminClient.from('products').select('id, seller_id, type_key, weight_oz, length_in, width_in, height_in').in('type_key', stringKeys).eq('is_active', true)
+      for (const p of (data ?? []) as ProductRow[]) productsByKey.set(p.type_key, p)
+    }
+
+    // Attach resolved sellerId to each item
+    const resolved = items.map(item => ({
+      ...item,
+      sellerId: item.sellerId || productsByKey.get(item.typeKey)?.seller_id || null,
+      _prod: productsByKey.get(item.typeKey) ?? null,
+    }))
+
+    // Group items by seller
+    const sellerGroups = new Map<string, typeof resolved>()
+    for (const item of resolved) {
+      if (!item.sellerId) continue
+      const group = sellerGroups.get(item.sellerId) ?? []
+      group.push(item)
+      sellerGroups.set(item.sellerId, group)
+    }
+    if (sellerGroups.size === 0) {
+      return json({ error: 'No seller on cart items — cannot quote shipping' }, 400)
+    }
+
+    // Load all seller profiles at once
+    const sellerIds = [...sellerGroups.keys()]
+    const { data: sellerProfiles } = await adminClient
       .from('profiles')
-      .select('ship_from_name, ship_from_company, ship_from_street1, ship_from_street2, ship_from_city, ship_from_state, ship_from_zip, ship_from_country, ship_from_phone, ship_from_email, display_name')
-      .eq('id', sellerId)
-      .single()
-    if (sellerErr || !seller) return json({ error: 'Seller profile not found' }, 404)
-    if (!seller.ship_from_street1 || !seller.ship_from_city || !seller.ship_from_zip) {
-      return json({ error: 'Seller has not set up their ship-from address yet — they cannot accept orders right now' }, 400)
-    }
+      .select('id, ship_from_name, ship_from_company, ship_from_street1, ship_from_street2, ship_from_city, ship_from_state, ship_from_zip, ship_from_country, ship_from_phone, ship_from_email, display_name, store_name')
+      .in('id', sellerIds)
+    const sellersById = new Map((sellerProfiles ?? []).map(s => [s.id, s]))
 
-    const addr_from = {
-      name:     seller.ship_from_name || seller.display_name || 'Seller',
-      company:  seller.ship_from_company || '',
-      street1:  seller.ship_from_street1,
-      street2:  seller.ship_from_street2 || '',
-      city:     seller.ship_from_city,
-      state:    seller.ship_from_state || '',
-      zip:      seller.ship_from_zip,
-      country:  normalizeCountry(seller.ship_from_country) || 'US',
-      phone:    seller.ship_from_phone || '',
-      email:    seller.ship_from_email || '',
-    }
     const addr_to = {
-      name:     address.name || 'Recipient',
-      street1:  address.line1,
-      street2:  address.line2 || '',
-      city:     address.city,
-      state:    address.state || '',
-      zip:      address.postal_code,
-      country:  normalizeCountry(address.country) || 'US',
-      phone:    address.phone || '',
-      email:    address.email || '',
+      name:    address.name || 'Recipient',
+      street1: address.line1,
+      street2: address.line2 || '',
+      city:    address.city,
+      state:   address.state || '',
+      zip:     address.postal_code,
+      country: normalizeCountry(address.country) || 'US',
+      phone:   address.phone || '',
+      email:   address.email || '',
     }
 
-    // Build parcel from REAL product dimensions (migration 026 columns) so
-    // the quote matches what create-shipping-label will charge at label
-    // purchase time. Previously this hard-coded 12x9x3 16oz, which meant
-    // the buyer paid one amount and the label cost a different amount —
-    // platform was eating the spread (or pocketing it) silently.
-    //
-    // Multi-item rule: weight = Σ (weight_oz × qty); dimensions = max of
-    // each axis across items (one-box assumption — same as bundle flow).
-    const productIds = [...new Set(items.map(i => i.typeKey).filter(k => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k ?? '')))]
-    let weightOz = 0
-    let maxLen = 0, maxWid = 0, maxHt = 0
-    if (productIds.length) {
-      const { data: prods } = await adminClient
-        .from('products')
-        .select('id, weight_oz, length_in, width_in, height_in')
-        .in('id', productIds)
-      const dimsById = new Map<string, { weight_oz: number; length_in: number; width_in: number; height_in: number }>()
-      for (const p of prods ?? []) dimsById.set(p.id, p)
-      for (const item of items) {
-        const p = dimsById.get(item.typeKey)
-        if (!p) continue
-        weightOz += (p.weight_oz ?? 16) * Math.max(1, item.qty)
-        maxLen = Math.max(maxLen, p.length_in ?? 12)
-        maxWid = Math.max(maxWid, p.width_in  ?? 9)
-        maxHt  = Math.max(maxHt,  p.height_in ?? 3)
+    // ────────────────────────────────────────────────────────────────
+    // QUOTE SHIPPING PER SELLER — one Shippo call per origin address.
+    // Each seller ships from their own location so the buyer sees
+    // the real cost of a multi-seller cart.
+    // ────────────────────────────────────────────────────────────────
+    const shippoToken = Deno.env.get('SHIPPO_API_KEY')
+    const perSeller: { sellerId: string; storeName: string; rateId: string; amount: string; currency: string; carrier: string; service: string; estimatedDays: number | null }[] = []
+
+    for (const [sId, groupItems] of sellerGroups) {
+      const seller = sellersById.get(sId)
+      if (!seller) continue
+      if (!seller.ship_from_street1 || !seller.ship_from_city || !seller.ship_from_zip) {
+        return json({ error: `${seller.store_name || seller.display_name || 'A seller'} hasn't set up their shipping address yet` }, 400)
       }
-    }
-    // Fall back to the old defaults when we couldn't resolve any product.
-    const parcel = {
-      length: String(maxLen || 12),
-      width:  String(maxWid || 9),
-      height: String(maxHt  || 3),
-      distance_unit: 'in',
-      weight: String(Math.max(weightOz || 16, 1)),
-      mass_unit: 'oz',
+
+      const addr_from = {
+        name:    seller.ship_from_name || seller.display_name || 'Seller',
+        company: seller.ship_from_company || '',
+        street1: seller.ship_from_street1,
+        street2: seller.ship_from_street2 || '',
+        city:    seller.ship_from_city,
+        state:   seller.ship_from_state || '',
+        zip:     seller.ship_from_zip,
+        country: normalizeCountry(seller.ship_from_country) || 'US',
+        phone:   seller.ship_from_phone || '',
+        email:   seller.ship_from_email || '',
+      }
+
+      // Build parcel for this seller's items
+      let wt = 0, ml = 0, mw = 0, mh = 0
+      for (const item of groupItems) {
+        const p = item._prod
+        wt += (p?.weight_oz ?? 16) * Math.max(1, item.qty)
+        ml = Math.max(ml, p?.length_in ?? 12)
+        mw = Math.max(mw, p?.width_in  ?? 9)
+        mh = Math.max(mh, p?.height_in ?? 3)
+      }
+      const parcel = {
+        length: String(ml || 12), width: String(mw || 9), height: String(mh || 3),
+        distance_unit: 'in',
+        weight: String(Math.max(wt || 16, 1)),
+        mass_unit: 'oz',
+      }
+
+      const res = await fetch(`${SHIPPO_API}/shipments/`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `ShippoToken ${shippoToken}`,
+          'Content-Type':  'application/json',
+        },
+        body: JSON.stringify({ address_from: addr_from, address_to: addr_to, parcels: [parcel], async: false }),
+      })
+      if (!res.ok) {
+        const errText = await res.text()
+        return json({ error: `Shippo error for ${seller.store_name || 'seller'}: ${errText.slice(0, 200)}` }, 500)
+      }
+      const shipment = await res.json()
+      const rates = shipment.rates || []
+      if (!rates.length) {
+        return json({ error: `No shipping rates available from ${seller.store_name || seller.display_name || 'a seller'} to your address` }, 500)
+      }
+
+      const numericAmount = (r: { amount: string }) => parseFloat(r.amount)
+      const uspsRates = rates.filter((r: { provider: string }) => r.provider === 'USPS')
+      const pool = uspsRates.length ? uspsRates : rates
+      const cheapest = pool.reduce((a: { amount: string }, b: { amount: string }) =>
+        numericAmount(a) <= numericAmount(b) ? a : b
+      ) as { object_id: string; amount: string; currency: string; provider: string; servicelevel?: { name?: string; token?: string }; estimated_days?: number }
+
+      perSeller.push({
+        sellerId:      sId,
+        storeName:     seller.store_name || seller.display_name || 'Seller',
+        rateId:        cheapest.object_id,
+        amount:        cheapest.amount,
+        currency:      cheapest.currency,
+        carrier:       cheapest.provider,
+        service:       cheapest.servicelevel?.name || cheapest.servicelevel?.token || '',
+        estimatedDays: cheapest.estimated_days ?? null,
+      })
     }
 
-    const shipmentRes = await fetch(`${SHIPPO_API}/shipments/`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `ShippoToken ${Deno.env.get('SHIPPO_API_KEY')}`,
-        'Content-Type':  'application/json',
-      },
-      body: JSON.stringify({
-        address_from: addr_from,
-        address_to:   addr_to,
-        parcels: [parcel],
-        async: false,
-      }),
-    })
-    if (!shipmentRes.ok) {
-      const err = await shipmentRes.text()
-      return json({ error: `Shippo rate error: ${err.slice(0, 300)}` }, 500)
-    }
-    const shipment = await shipmentRes.json()
-    const rates = shipment.rates || []
-    if (!rates.length) {
-      return json({ error: 'No shipping rates available for this address' }, 500)
-    }
+    // Combined total
+    const totalAmount = perSeller.reduce((s, r) => s + parseFloat(r.amount), 0).toFixed(2)
 
-    const numericAmount = (r: { amount: string }) => parseFloat(r.amount)
-    const uspsRates = rates.filter((r: { provider: string }) => r.provider === 'USPS')
-    const pool = uspsRates.length ? uspsRates : rates
-    const cheapest = pool.reduce((a: { amount: string }, b: { amount: string }) =>
-      numericAmount(a) <= numericAmount(b) ? a : b
-    ) as { object_id: string; amount: string; currency: string; provider: string; servicelevel?: { name?: string; token?: string }; estimated_days?: number }
-
-    // Log this successful quote against the rate limiter. Fire-and-forget;
-    // a logging failure doesn't fail the user's quote.
+    // Log rate quote (fire-and-forget)
     adminClient.from('rate_quote_log').insert({
       user_id: callerUserId,
       ip_hash: ipHash,
@@ -198,13 +240,20 @@ Deno.serve(async (req) => {
       if (logErr) console.warn('[get-shipping-rates] rate-limit log insert failed:', logErr.message)
     })
 
+    // Return per-seller breakdown + backward-compat top-level fields
+    // (for single-seller carts the top-level fields match the only seller)
+    const first = perSeller[0]
     return json({
-      rateId:        cheapest.object_id,
-      amount:        cheapest.amount,
-      currency:      cheapest.currency,
-      carrier:       cheapest.provider,
-      service:       cheapest.servicelevel?.name || cheapest.servicelevel?.token || '',
-      estimatedDays: cheapest.estimated_days ?? null,
+      // Per-seller breakdown (always present)
+      sellers:    perSeller,
+      totalAmount,
+      currency:   first?.currency ?? 'usd',
+      // Backward-compatible flat fields (use first seller for single-seller carts)
+      rateId:        perSeller.length === 1 ? first.rateId : null,
+      amount:        totalAmount,
+      carrier:       perSeller.length === 1 ? first.carrier : 'Multiple',
+      service:       perSeller.length === 1 ? first.service : `${perSeller.length} shipments`,
+      estimatedDays: perSeller.length === 1 ? first.estimatedDays : Math.max(...perSeller.map(r => r.estimatedDays ?? 0)) || null,
     })
   } catch (err) {
     console.error('[get-shipping-rates]', err)

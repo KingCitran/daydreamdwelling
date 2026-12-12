@@ -42,7 +42,7 @@ export default function SelectedControls({
   groupQty, onIncrementQty, onDecrementQty,
   onMoveWall, onChangeWall,
   parallelFaces, onSwapWallFace,
-  wallHeight, onAdjustDropLength, onSetPaneConfig, onAdjustWindowSize, onEnterRoom,
+  wallHeight, onAdjustDropLength, onSetPaneConfig, onAdjustWindowSize, onSetOpeningStyle, onEnterRoom,
   onUpdateStairConfig,
 }) {
   const def        = (catalogue ?? ITEM_CATALOGUE)[item.typeKey] ?? ITEM_CATALOGUE[item.typeKey] ?? {}
@@ -152,7 +152,9 @@ export default function SelectedControls({
               <WindowSection
                 paneCols={item.paneCols ?? 1} paneRows={item.paneRows ?? 2}
                 customW={item.customW ?? curSize.footprint[0]} customH={item.customH ?? curSize.height}
+                openingStyle={item.openingStyle ?? 'framed'} isDShape={!!def.dShape}
                 onSetPaneConfig={onSetPaneConfig} onAdjustWindowSize={onAdjustWindowSize}
+                onSetOpeningStyle={onSetOpeningStyle}
               />
             )}
 
@@ -350,13 +352,37 @@ const DropSection = memo(function DropSection({
   )
 }, dataEqual)
 
+const OPENING_STYLES = [
+  { key: 'frameless', label: 'Frameless' },
+  { key: 'framed',    label: 'Framed'    },
+  { key: 'arched',    label: 'Arched'    },
+]
+
 const WindowSection = memo(function WindowSection({
   paneCols, paneRows, customW, customH,
-  onSetPaneConfig, onAdjustWindowSize,
+  openingStyle, isDShape,
+  onSetPaneConfig, onAdjustWindowSize, onSetOpeningStyle,
 }) {
   const s = useBuilderStyles()
   return (
     <Card title="Window">
+      {!isDShape && (
+        <div style={{ display: 'flex', gap: 4 }}>
+          {OPENING_STYLES.map(({ key, label }) => (
+            <button key={key}
+              onClick={() => onSetOpeningStyle(key)}
+              style={{
+                flex: 1, padding: '5px 2px', borderRadius: 6, fontSize: 10,
+                fontFamily: "'Outfit', system-ui, sans-serif", cursor: 'pointer',
+                border: `1px solid ${openingStyle === key ? '#a080ff' : 'rgba(255,255,255,0.1)'}`,
+                background: openingStyle === key ? 'rgba(160,128,255,0.18)' : 'rgba(255,255,255,0.04)',
+                color: openingStyle === key ? '#c8b0ff' : '#a090c8',
+                fontWeight: openingStyle === key ? 700 : 400,
+              }}
+            >{label}</button>
+          ))}
+        </div>
+      )}
       <div style={{ display: 'flex', justifyContent: 'space-around', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
           <span style={miniLabel}>Panes</span>

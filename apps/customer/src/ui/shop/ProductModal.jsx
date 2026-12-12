@@ -63,6 +63,11 @@ export default function ProductModal({ typeKey, catalogue, onPlace, onAddToCart,
             <span style={ms.rating}>★ {def.rating} <span style={ms.ratingCount}>({def.reviewCount})</span></span>
           </div>
           <p style={ms.title}>{def.label}</p>
+          {def._sellerStore && (
+            <p style={{ margin: '0 0 2px', fontSize: 11, color: t.textSoft }}>
+              Sold by <button style={ms.brandBtn} onClick={() => setSellerOpen(true)}>{def._sellerStore}</button>
+            </p>
+          )}
           {isFinish && <p style={ms.finishBadge}>{def.isFloorFinish ? '🪵 Floor Finish' : '🏠 Wall Finish'} · ${def.pricePerSqFt}/sq ft</p>}
           <p style={ms.desc}>{def.description}</p>
 

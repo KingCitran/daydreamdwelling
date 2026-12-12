@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useAuth } from '@shared/auth/AuthContext'
 import { useTheme } from '@shared/ThemeProvider'
+import { supabase } from '@shared/supabase'
 
 export default function AuthModal({ onClose }) {
   const { signIn, signUp, signInWithGoogle } = useAuth()
@@ -13,6 +14,7 @@ export default function AuthModal({ onClose }) {
   const [error,        setError]        = useState(null)
   const [loading,      setLoading]      = useState(false)
   const [success,      setSuccess]      = useState(false)
+  const [resetSent,    setResetSent]    = useState(false)
 
   const reset = () => { setError(null); setSuccess(false) }
 
@@ -29,6 +31,15 @@ export default function AuthModal({ onClose }) {
       else setSuccess(true)
     }
     setLoading(false)
+  }
+
+  async function handleReset() {
+    if (!email) { setError('Enter your email above first.'); return }
+    setLoading(true); reset()
+    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin })
+    setLoading(false)
+    if (error) setError(error.message)
+    else setResetSent(true)
   }
 
   async function handleGoogle() {
@@ -79,10 +90,15 @@ export default function AuthModal({ onClose }) {
             </div>
 
             {error && <p style={st.error}>{error}</p>}
+            {resetSent && <p style={st.resetNote}>Password reset email sent — check your inbox.</p>}
 
             <button style={{ ...st.submitBtn, opacity: loading ? 0.6 : 1 }} type="submit" disabled={loading}>
               {loading ? 'Please wait…' : tab === 'signin' ? 'Sign In' : 'Create Account'}
             </button>
+
+            {tab === 'signin' && !resetSent && (
+              <button type="button" style={st.forgotLink} onClick={handleReset} disabled={loading}>Forgot password?</button>
+            )}
 
             <div style={st.divider}><span style={st.dividerText}>or</span></div>
 
@@ -128,6 +144,8 @@ function makeStyles(t) {
     divider: { display: 'flex', alignItems: 'center', gap: 10 },
     dividerText: { fontSize: 11, color: t.textSoft, background: t.navBg, padding: '0 8px', whiteSpace: 'nowrap', margin: '0 auto' },
     googleBtn: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, padding: '11px 0', background: '#fff', color: '#333', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: 14, fontWeight: 500 },
+    forgotLink: { background: 'none', border: 'none', color: t.textSoft, cursor: 'pointer', fontSize: 11, padding: 0, textDecoration: 'underline', textAlign: 'center' },
+    resetNote: { margin: 0, fontSize: 12, color: '#7adda0', background: 'rgba(122,221,160,0.08)', border: '1px solid rgba(122,221,160,0.25)', borderRadius: 6, padding: '8px 12px' },
     guestNote: { margin: 0, fontSize: 11, color: t.textSoft, textAlign: 'center' },
     guestLink: { background: 'none', border: 'none', color: t.accent, cursor: 'pointer', fontSize: 11, padding: 0, textDecoration: 'underline' },
     successBox: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: '30px 24px 28px' },

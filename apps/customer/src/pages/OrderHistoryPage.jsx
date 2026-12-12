@@ -308,10 +308,106 @@ function ItemRow({ item, order, t, s }) {
         )}
 
         {item.fulfillment_status === 'delivered' && (
-          <div style={s.deliveredNote}>Delivered — enjoy.</div>
+          <>
+            <div style={s.deliveredNote}>Delivered — enjoy.</div>
+            <ReviewBlock orderId={order.id} productId={item.products?.id ?? item.product_id} productName={item.product_name || item.products?.label} t={t} s={s} />
+          </>
         )}
 
         {sellerId && <MessageBlock orderId={order.id} partnerId={sellerId} partnerName={sellerName} t={t} s={s} />}
+      </div>
+    </div>
+  )
+}
+
+// Review block for delivered items. Shows existing review or a form to leave one.
+function ReviewBlock({ orderId, productId, productName, t, s }) {
+  const { user } = useAuth()
+  const [review, setReview] = useState(null) // existing review
+  const [loaded, setLoaded] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [rating, setRating] = useState(5)
+  const [body, setBody] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (!user || !orderId) return
+    supabase.from('reviews').select('*')
+      .eq('order_id', orderId)
+      .eq('user_id', user.id)
+      .eq('product_id', productId)
+      .maybeSingle()
+      .then(({ data }) => { setReview(data); setLoaded(true) })
+  }, [user, orderId, productId])
+
+  if (!loaded || !user) return null
+
+  if (review) {
+    return (
+      <div style={{ marginTop: 10, padding: '10px 14px', background: 'rgba(110,200,160,0.08)', border: '1px solid rgba(110,200,160,0.2)', borderRadius: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+          <span style={{ fontSize: 14, color: t.accent, letterSpacing: 1 }}>{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</span>
+          <span style={{ fontSize: 11, color: t.textSoft }}>Your review</span>
+        </div>
+        {review.body && <p style={{ fontSize: 12, color: t.text, lineHeight: 1.5, margin: 0 }}>{review.body}</p>}
+        {review.seller_reply && (
+          <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${t.surfaceBorder}` }}>
+            <p style={{ fontSize: 10, fontWeight: 700, color: t.accent, marginBottom: 2 }}>Seller reply</p>
+            <p style={{ fontSize: 12, color: t.textSoft, lineHeight: 1.5, margin: 0 }}>{review.seller_reply}</p>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  if (!open) {
+    return (
+      <button onClick={() => setOpen(true)} style={{ marginTop: 8, fontSize: 12, fontWeight: 600, color: t.accent, background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>
+        Leave a review
+      </button>
+    )
+  }
+
+  async function submit() {
+    if (submitting) return
+    setSubmitting(true)
+    const { data, error } = await supabase.from('reviews').insert({
+      order_id: orderId,
+      product_id: productId,
+      user_id: user.id,
+      rating,
+      body: body.trim() || null,
+    }).select().single()
+    setSubmitting(false)
+    if (!error && data) { setReview(data); setOpen(false) }
+  }
+
+  return (
+    <div style={{ marginTop: 10, padding: '14px 16px', background: `${t.accent}08`, border: `1px solid ${t.accent}20`, borderRadius: 10 }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: t.text, marginBottom: 8 }}>
+        Review {productName || 'this item'}
+      </div>
+      <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
+        {[1, 2, 3, 4, 5].map(n => (
+          <button key={n} onClick={() => setRating(n)} style={{
+            fontSize: 22, background: 'none', border: 'none', cursor: 'pointer',
+            color: n <= rating ? t.accent : t.surfaceBorder, padding: '0 2px',
+          }}>★</button>
+        ))}
+      </div>
+      <textarea
+        value={body} onChange={e => setBody(e.target.value)}
+        placeholder="Tell others about this item (optional)..."
+        rows={3}
+        style={{ width: '100%', padding: '8px 10px', fontSize: 13, background: t.surface, border: `1px solid ${t.surfaceBorder}`, borderRadius: 8, color: t.text, outline: 'none', fontFamily: 'inherit', boxSizing: 'border-box', resize: 'vertical' }}
+      />
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <button onClick={submit} disabled={submitting} style={{
+          padding: '8px 20px', fontSize: 12, fontWeight: 700, background: t.accent, color: t.accentText,
+          border: 'none', borderRadius: 8, cursor: 'pointer', fontFamily: 'inherit',
+          opacity: submitting ? 0.5 : 1,
+        }}>{submitting ? 'Submitting...' : 'Submit review'}</button>
+        <button onClick={() => setOpen(false)} style={{ padding: '8px 14px', fontSize: 12, background: 'transparent', border: `1px solid ${t.surfaceBorder}`, borderRadius: 8, color: t.textSoft, cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
       </div>
     </div>
   )

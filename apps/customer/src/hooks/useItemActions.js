@@ -314,6 +314,10 @@ export default function useItemActions({
     setItems(prev => prev.map(it => it.id === id ? { ...it, customW, customH } : it))
   }, [setItems])
 
+  const setOpeningStyle = useCallback((id, openingStyle) => {
+    setItems(prev => prev.map(it => it.id === id ? { ...it, openingStyle } : it))
+  }, [setItems])
+
   const updateStairConfig = useCallback((id, cfg) => {
     setItems(prev => {
       const item = prev.find(it => it.id === id)
@@ -405,7 +409,7 @@ export default function useItemActions({
     moveItem, moveCeilingItem, adjustDropLength,
     moveWallItem, changeItemWall, swapWallFace,
     rotateItem, rotateItemBy, resizeItem, recolorItem,
-    setPaneConfig, adjustWindowSize,
+    setPaneConfig, adjustWindowSize, setOpeningStyle,
     toggleOwned, toggleLocked, deleteItem, updateStairConfig,
   }
 }

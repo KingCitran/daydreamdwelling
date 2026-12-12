@@ -6,6 +6,12 @@ const CUSTOMER_URL = import.meta.env.VITE_CUSTOMER_URL || 'http://localhost:5173
 
 const NAV_ITEMS = [
   { key: 'dashboard', label: 'Dashboard', icon: '⊞' },
+  { key: 'orders',    label: 'Orders',    icon: '◫' },
+  { key: 'users',     label: 'Users',     icon: '◉' },
+  { key: 'products',  label: 'Products',  icon: '▣' },
+  { key: 'sellers',   label: 'Sellers',   icon: '◈' },
+  { key: 'health',    label: 'Seller Health', icon: '◎' },
+  { key: 'alerts',    label: 'Alerts',    icon: '▤' },
   { key: 'contests',  label: 'Contests',  icon: '✦' },
   { key: 'artists',   label: 'Artists',   icon: '♫' },
   { key: 'archive',   label: 'Archive',   icon: '◌' },

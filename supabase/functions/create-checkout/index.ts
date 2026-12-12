@@ -7,6 +7,7 @@
 
 import Stripe from 'https://esm.sh/stripe@14?target=deno'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2?target=deno'
+import { checkRateLimit, clientIp, rateLimitResponse } from '../_shared/rateLimit.ts'
 
 const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY') ?? '', {
   apiVersion: '2024-04-10',
@@ -39,6 +40,10 @@ interface ValidatedItem {
 Deno.serve(async (req) => {
   // Handle CORS preflight
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
+
+  // Rate limit: 5 checkout sessions per minute per IP
+  const { allowed } = checkRateLimit(clientIp(req), 5, 60_000)
+  if (!allowed) return rateLimitResponse(corsHeaders)
 
   try {
     const { items, successUrl, cancelUrl, buyerMood, buyerRoom, shipping, address } = await req.json()
@@ -191,6 +196,7 @@ Deno.serve(async (req) => {
       price_data: {
         currency: 'usd',
         unit_amount: item.unitPriceCents,
+        tax_behavior: 'exclusive' as const, // tax added on top at checkout
         product_data: {
           name: item.productName,
           description: `${item.sizeLabel}${item.swatchName ? ` · ${item.swatchName}` : ''}`.trim(),
@@ -206,6 +212,7 @@ Deno.serve(async (req) => {
         price_data: {
           currency: (shipping.currency || 'usd').toLowerCase(),
           unit_amount: Math.round(parseFloat(shipping.amount) * 100),
+          tax_behavior: 'exclusive' as const,
           product_data: {
             name: 'Shipping',
             description: `${shipping.carrier ?? ''} ${shipping.service ?? ''}`.trim() || 'Shipping',
@@ -267,6 +274,7 @@ Deno.serve(async (req) => {
       payment_method_types: ['card'],
       mode: 'payment',
       line_items: lineItems,
+      automatic_tax: { enabled: true },
       success_url: successUrl ?? `${siteUrl}?checkout=success`,
       cancel_url:  cancelUrl  ?? `${siteUrl}?checkout=cancelled`,
       ...(payment_intent_data ? { payment_intent_data } : {}),

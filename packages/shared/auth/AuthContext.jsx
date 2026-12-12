@@ -7,6 +7,7 @@ export function AuthProvider({ children }) {
   const [user,    setUser]    = useState(null)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [passwordRecovery, setPasswordRecovery] = useState(false)
 
   // Load initial session and subscribe to auth state changes
   useEffect(() => {
@@ -18,9 +19,19 @@ export function AuthProvider({ children }) {
       })
       .catch(() => setLoading(false))
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       setUser(session?.user ?? null)
-      if (session?.user) fetchProfile(session.user.id)
+      if (event === 'PASSWORD_RECOVERY') setPasswordRecovery(true)
+      if (session?.user) {
+        fetchProfile(session.user.id)
+        // Fire welcome email for brand-new signups
+        if (event === 'SIGNED_IN' || event === 'SIGNED_UP') {
+          const isNew = session.user.created_at && (Date.now() - new Date(session.user.created_at).getTime()) < 60000
+          if (isNew) {
+            supabase.functions.invoke('send-welcome', { body: { user_id: session.user.id } }).catch(() => {})
+          }
+        }
+      }
       else { setProfile(null); setLoading(false) }
     })
 
@@ -59,11 +70,17 @@ export function AuthProvider({ children }) {
     return { data, error }
   }
 
+  async function updatePassword(newPassword) {
+    const { error } = await supabase.auth.updateUser({ password: newPassword })
+    if (!error) setPasswordRecovery(false)
+    return { error }
+  }
+
   async function signOut() {
     await supabase.auth.signOut()
   }
 
-  const value = { user, profile, loading, signUp, signIn, signInWithGoogle, signOut }
+  const value = { user, profile, loading, passwordRecovery, signUp, signIn, signInWithGoogle, signOut, updatePassword }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

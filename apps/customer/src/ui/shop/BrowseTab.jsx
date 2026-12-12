@@ -6,6 +6,8 @@ import {
 } from './shopData'
 import { useShopStyles } from './shopStyles'
 import { useTheme } from '@shared/ThemeProvider'
+import { useAuth } from '@shared/auth/AuthContext'
+import { supabase } from '@shared/supabase'
 import ProductCard from './ProductCard'
 import ShopIcon from './ShopIcon'
 
@@ -95,16 +97,68 @@ function filterByMode(items, mode, sub) {
   return items
 }
 
-function applySort(items, sort) {
+// Rough zip-to-zip proximity using first-3 digit distance.
+// Not perfect, but decent for "closer sellers = cheaper shipping" ranking.
+// No external API, no tracking, instant.
+function zipProximity(buyerZip, sellerZip) {
+  if (!buyerZip || !sellerZip) return 99999
+  const b = parseInt(buyerZip.slice(0, 3), 10)
+  const s = parseInt(sellerZip.slice(0, 3), 10)
+  if (isNaN(b) || isNaN(s)) return 99999
+  return Math.abs(b - s)
+}
+
+function applySort(items, sort, buyerZip, sellerZips) {
   if (sort === 'price_asc')  return [...items].sort((a, b) => (a[1].price ?? 0) - (b[1].price ?? 0))
   if (sort === 'price_desc') return [...items].sort((a, b) => (b[1].price ?? 0) - (a[1].price ?? 0))
   if (sort === 'rating')     return [...items].sort((a, b) => (b[1].rating ?? 0) - (a[1].rating ?? 0))
+  if (sort === 'shipping' && buyerZip) {
+    return [...items].sort((a, b) => {
+      const zA = sellerZips.get(a[1]._sellerId) ?? ''
+      const zB = sellerZips.get(b[1]._sellerId) ?? ''
+      return zipProximity(buyerZip, zA) - zipProximity(buyerZip, zB)
+    })
+  }
   return items
+}
+
+// One-time preference picker — shown when user hasn't chosen yet
+function PreferencePicker({ onPick, t }) {
+  const opts = [
+    { key: 'shipping',   label: 'Cheapest shipping',   desc: 'Closest sellers first' },
+    { key: 'price',      label: 'Best price',          desc: 'Lowest price first' },
+    { key: 'rating',     label: 'Highest rated',       desc: 'Best reviewed first' },
+    { key: 'everything', label: 'Show me everything',  desc: 'No preference' },
+  ]
+  return (
+    <div style={{ padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <p style={{ margin: 0, fontSize: 14, fontWeight: 700, color: t.text, textAlign: 'center' }}>
+        What matters most to you?
+      </p>
+      <p style={{ margin: 0, fontSize: 11, color: t.textSoft, textAlign: 'center', lineHeight: 1.5 }}>
+        This shapes how products are sorted for you.<br />You can change it anytime from the sort buttons.
+      </p>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 4 }}>
+        {opts.map(o => (
+          <button key={o.key} onClick={() => onPick(o.key)} style={{
+            padding: '14px 10px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4,
+            background: `${t.accent}08`, border: `1px solid ${t.surfaceBorder}`, borderRadius: 10,
+            cursor: 'pointer', color: t.text, fontFamily: 'inherit',
+          }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{o.label}</span>
+            <span style={{ fontSize: 10, color: t.textSoft }}>{o.desc}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 export default function BrowseTab({ onPlace, onOpenModal, catalogue, gridW, gridD, roomItemKeys, ownedKeys, onFilterChange }) {
   const ITEM_CATALOGUE = catalogue ?? STATIC_CATALOGUE
   const s = useShopStyles()
+  const t = useTheme()
+  const { user } = useAuth()
 
   const [activeMode,   setActiveMode]   = useState(null)
   const [activeSub,    setActiveSub]    = useState(null)
@@ -114,6 +168,42 @@ export default function BrowseTab({ onPlace, onOpenModal, catalogue, gridW, grid
   const [recentKeys,   setRecentKeys]   = useState(
     () => JSON.parse(localStorage.getItem('ddd_recent_viewed') || '[]')
   )
+  const [buyerZip,     setBuyerZip]     = useState(null)
+  const [sellerZips,   setSellerZips]   = useState(new Map())
+  const [showPicker,   setShowPicker]   = useState(false)
+
+  // Load buyer's saved zip + shop preference (once, on mount)
+  useEffect(() => {
+    if (!user) return
+    supabase.from('profiles').select('ship_to_zip, shop_preference').eq('id', user.id).single()
+      .then(({ data }) => {
+        if (data?.ship_to_zip) setBuyerZip(data.ship_to_zip)
+        if (data?.shop_preference) {
+          const prefToSort = { shipping: 'shipping', price: 'price_asc', rating: 'rating', local: 'shipping', everything: 'featured' }
+          setSort(prefToSort[data.shop_preference] ?? 'featured')
+        } else {
+          setShowPicker(true)
+        }
+      })
+  }, [user])
+
+  // Load all seller ship-from zips (for shipping proximity sort)
+  useEffect(() => {
+    supabase.from('profiles').select('id, ship_from_zip').not('ship_from_zip', 'is', null)
+      .then(({ data }) => {
+        if (!data) return
+        setSellerZips(new Map(data.map(p => [p.id, p.ship_from_zip])))
+      })
+  }, [])
+
+  function onPickPreference(pref) {
+    setShowPicker(false)
+    const prefToSort = { shipping: 'shipping', price: 'price_asc', rating: 'rating', everything: 'featured' }
+    setSort(prefToSort[pref] ?? 'featured')
+    if (user) {
+      supabase.from('profiles').update({ shop_preference: pref }).eq('id', user.id).then(() => {})
+    }
+  }
 
   function selectMode(key) {
     if (activeMode === key) { setActiveMode(null); setActiveSub(null); setColorSubTag(null) }
@@ -152,8 +242,8 @@ export default function BrowseTab({ onPlace, onOpenModal, catalogue, gridW, grid
     if (activeMode === 'color' && activeSub && colorSubTag) {
       items = items.filter(([, d]) => (d.swatches ?? []).some(sw => sw.name === colorSubTag))
     }
-    return applySort(items, sort)
-  }, [modeFiltered, searchTerm, colorSubTag, sort]) // eslint-disable-line react-hooks/exhaustive-deps
+    return applySort(items, sort, buyerZip, sellerZips)
+  }, [modeFiltered, searchTerm, colorSubTag, sort, buyerZip, sellerZips]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const colorSubTags = useMemo(() => {
     if (activeMode !== 'color' || !activeSub) return []
@@ -255,13 +345,17 @@ export default function BrowseTab({ onPlace, onOpenModal, catalogue, gridW, grid
 
         {/* Sort row */}
         <div style={{ ...s.sortRow, flexShrink: 0 }}>
-          {[['featured','Featured'],['price_asc','$ ↑'],['price_desc','$ ↓'],['rating','★']].map(([val, lbl]) => (
-            <button key={val} style={{ ...s.sortBtn, ...(sort === val ? s.sortBtnActive : {}) }} onClick={() => setSort(val)}>{lbl}</button>
+          {[['featured','Featured'],['shipping','Nearby'],['price_asc','$ ↑'],['price_desc','$ ↓'],['rating','★']].map(([val, lbl]) => (
+            <button key={val} style={{ ...s.sortBtn, ...(sort === val ? s.sortBtnActive : {}), ...(val === 'shipping' && !buyerZip ? { opacity: 0.4 } : {}) }}
+              onClick={() => { if (val === 'shipping' && !buyerZip) return; setSort(val) }}
+              title={val === 'shipping' && !buyerZip ? 'Save your address in checkout to sort by shipping' : ''}>{lbl}</button>
           ))}
           <span style={{ marginLeft: 'auto', fontSize: 10, color: '#8a78a8', alignSelf: 'center', paddingRight: 4 }}>
             {visibleItems.length}
           </span>
         </div>
+
+        {showPicker && <PreferencePicker onPick={onPickPreference} t={t} />}
 
         {/* Product grid — virtualized: only renders items near the viewport */}
         <VirtualProductGrid
@@ -299,13 +393,17 @@ export default function BrowseTab({ onPlace, onOpenModal, catalogue, gridW, grid
           )}
 
           <div style={{ ...s.sortRow, flexShrink: 0 }}>
-            {[['featured','Featured'],['price_asc','$ ↑'],['price_desc','$ ↓'],['rating','★']].map(([val, lbl]) => (
-              <button key={val} style={{ ...s.sortBtn, ...(sort === val ? s.sortBtnActive : {}) }} onClick={() => setSort(val)}>{lbl}</button>
+            {[['featured','Featured'],['shipping','Nearby'],['price_asc','$ ↑'],['price_desc','$ ↓'],['rating','★']].map(([val, lbl]) => (
+              <button key={val} style={{ ...s.sortBtn, ...(sort === val ? s.sortBtnActive : {}), ...(val === 'shipping' && !buyerZip ? { opacity: 0.4 } : {}) }}
+                onClick={() => { if (val === 'shipping' && !buyerZip) return; setSort(val) }}
+                title={val === 'shipping' && !buyerZip ? 'Save your address in checkout to sort by shipping' : ''}>{lbl}</button>
             ))}
             <span style={{ marginLeft: 'auto', fontSize: 10, color: '#8a78a8', alignSelf: 'center', paddingRight: 4 }}>
               {visibleItems.length}
             </span>
           </div>
+
+          {showPicker && <PreferencePicker onPick={onPickPreference} t={t} />}
 
           {!activeMode && !searchTerm && recentKeys.length > 0 && (
             <div style={s.recentRow}>

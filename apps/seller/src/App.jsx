@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { AuthProvider, useAuth } from '@shared/auth/AuthContext'
 import { ThemeProvider, useTheme } from '@shared/ThemeProvider'
+import { supabase } from '@shared/supabase'
+import PasswordResetForm   from '@shared/auth/PasswordResetForm'
 import LoginPage           from './pages/LoginPage'
 import DashboardPage       from './pages/DashboardPage'
 import ProductsPage        from './pages/ProductsPage'
@@ -17,6 +19,7 @@ import SellerShopPage      from './pages/SellerShopPage'
 import DiscountCodesPage   from './pages/DiscountCodesPage'
 import PromotedPage        from './pages/PromotedPage'
 import ModelReviewPage     from './pages/ModelReviewPage'
+import GettingStartedPage  from './pages/GettingStartedPage'
 import NavBar              from './ui/NavBar'
 
 export default function App() {
@@ -29,14 +32,66 @@ export default function App() {
   )
 }
 
+function PendingScreen({ status, reason }) {
+  const t = useTheme()
+  const { signOut } = useAuth()
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: t.bg, padding: 24 }}>
+      <div style={{ maxWidth: 440, textAlign: 'center' }}>
+        <p style={{ fontSize: 28, fontWeight: 700, color: t.text, margin: '0 0 12px' }}>
+          {status === 'rejected' ? 'Application not approved' : 'Application under review'}
+        </p>
+        <p style={{ fontSize: 14, color: t.textSoft, lineHeight: 1.7, margin: '0 0 20px' }}>
+          {status === 'rejected'
+            ? `We weren't able to approve your seller application.${reason ? ` Reason: ${reason}` : ''} If you think this was a mistake, reach out to us.`
+            : status === 'pending'
+              ? 'Thanks for applying! We review every application by hand. You\'ll get access as soon as we\'re done — usually within a day or two.'
+              : 'To sell on DaydreamDwelling, submit your application and we\'ll review it.'}
+        </p>
+        {!status && (
+          <ApplyButton />
+        )}
+        <button onClick={signOut} style={{ padding: '10px 24px', background: 'transparent', border: `1px solid ${t.surfaceBorder}`, borderRadius: 8, color: t.textSoft, fontSize: 13, cursor: 'pointer', fontFamily: 'inherit' }}>
+          Sign out
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ApplyButton() {
+  const t = useTheme()
+  const { user } = useAuth()
+  const [sent, setSent] = useState(false)
+  async function apply() {
+    await supabase.from('profiles').update({
+      seller_status: 'pending',
+      seller_applied_at: new Date().toISOString(),
+    }).eq('id', user.id)
+    setSent(true)
+  }
+  if (sent) return <p style={{ fontSize: 14, color: '#2a9a6a', margin: '0 0 16px' }}>Application submitted!</p>
+  return (
+    <button onClick={apply} style={{ padding: '12px 32px', fontSize: 15, fontWeight: 600, background: t.accent, color: t.accentText, border: 'none', borderRadius: 10, cursor: 'pointer', marginBottom: 16, fontFamily: 'inherit' }}>
+      Apply to sell
+    </button>
+  )
+}
+
 function Shell() {
-  const { user, loading } = useAuth()
+  const { user, profile, loading, passwordRecovery } = useAuth()
   const theme = useTheme()
   const [page, setPage]             = useState('dashboard')
   const [editProductId, setEditProductId] = useState(null)
 
+  if (passwordRecovery) return <PasswordResetForm />
   if (loading) return <Splash />
   if (!user)   return <LoginPage />
+
+  // Gate: only approved sellers can access the dashboard
+  if (profile?.seller_status !== 'approved') {
+    return <PendingScreen status={profile?.seller_status} reason={profile?.seller_rejected_reason} />
+  }
 
   function navigate(p, opts = {}) {
     setEditProductId(opts.editProductId ?? null)
@@ -90,6 +145,7 @@ function Shell() {
           {page === 'discounts'       && <DiscountCodesPage />}
           {page === 'promoted'        && <PromotedPage />}
           {page === 'model-review'    && <ModelReviewPage />}
+          {page === 'getting-started' && <GettingStartedPage onNavigate={navigate} />}
         </main>
       </div>
     </>

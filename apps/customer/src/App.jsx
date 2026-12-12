@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { AuthProvider, useAuth } from '@shared/auth/AuthContext'
+import PasswordResetForm from '@shared/auth/PasswordResetForm'
 import { ThemeProvider } from '@shared/ThemeProvider'
 import { MusicPlayerProvider, useMusicPlayer } from './contexts/MusicPlayerContext'
 import TopMusicButton from './ui/TopMusicButton'
@@ -13,6 +14,9 @@ import HubPage from './pages/HubPage'
 import NotFoundPage from './pages/NotFoundPage'
 import PrivacyPage from './pages/PrivacyPage'
 import TermsPage from './pages/TermsPage'
+import ContactPage from './pages/ContactPage'
+import RefundPolicyPage from './pages/RefundPolicyPage'
+import CookieConsent from '@shared/CookieConsent'
 import OrderHistoryPage from './pages/OrderHistoryPage'
 import SavedRoomsPage from './pages/SavedRoomsPage'
 import MessagesPage from './pages/MessagesPage'
@@ -48,6 +52,7 @@ export default function App() {
               showing the corner mascot on top would double her up. */}
           <Gate />
           <GlobalMusicWidgets />
+          <CookieConsent />
         </MusicPlayerProvider>
       </ThemeProvider>
     </AuthProvider>
@@ -89,6 +94,9 @@ class BuilderErrorBoundary extends React.Component {
 }
 
 function Gate() {
+  const { passwordRecovery } = useAuth()
+  if (passwordRecovery) return <PasswordResetForm />
+
   // Clean up stale admin flags that caused dark screens
   if (typeof window !== 'undefined') {
     localStorage.removeItem('ddd_admin_load_room')
@@ -123,6 +131,8 @@ function Gate() {
   else if (params.get('about') === '1') page = <AboutPage onBack={() => { window.location.search = '' }} />
   else if (params.get('privacy') === '1') page = <PrivacyPage onBack={() => { window.location.search = '' }} />
   else if (params.get('terms') === '1') page = <TermsPage onBack={() => { window.location.search = '' }} />
+  else if (params.get('contact') === '1') page = <ContactPage onBack={() => { window.location.search = '' }} />
+  else if (params.get('refunds') === '1') page = <RefundPolicyPage onBack={() => { window.location.search = '' }} />
   else if (params.get('rooms') === '1') page = <SavedRoomsPage onBack={() => { window.location.search = '' }} />
   else if (params.get('orders') === '1') page = <OrderHistoryPage onBack={() => { window.location.search = '' }} />
   else if (params.get('messages') === '1') page = <MessagesPage onBack={() => { window.location.search = '' }} />
