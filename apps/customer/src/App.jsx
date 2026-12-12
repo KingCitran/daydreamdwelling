@@ -95,7 +95,6 @@ class BuilderErrorBoundary extends React.Component {
 
 function Gate() {
   const { passwordRecovery } = useAuth()
-  if (passwordRecovery) return <PasswordResetForm />
 
   // Clean up stale admin flags that caused dark screens
   if (typeof window !== 'undefined') {
@@ -116,7 +115,10 @@ function Gate() {
   const setInBuilder = (v) => { if (v) localStorage.setItem('ddd_has_visited', '1'); _setInBuilder(v) }
   const [inMarketplace, setInMarketplace] = useState(params.get('shop') === '1')
   const { mood, setMood }          = useMoodControl()
-  const { user }                   = useAuth()
+
+  // Every hook above must run before any early return (rules of hooks):
+  // passwordRecovery flips true asynchronously when the recovery link is opened.
+  if (passwordRecovery) return <PasswordResetForm />
 
 
   if (window.location.pathname.startsWith('/community')) return <CommunityApp />

@@ -396,12 +396,14 @@ function CurvedWall({ curve, gridW, gridD, wallHeight, wallColor, wallTexture, w
     return null
   }, [curve, gridW, gridD, wallHeight])
 
+  const clipArray = useMemo(() => curve.type === 'circle' ? [clipPlane] : [], [curve.type, clipPlane])
+  const noRaycast = useMemo(() => () => null, [])
+
+  // Early return only after every hook has run (rules of hooks)
   if (!geometry) return null
 
   const pbr = getTexture(wallTexture, wallColor || '#d8d0c6')
   const rough = TEXTURE_ROUGHNESS[wallTexture] ?? 0.88
-  const clipArray = useMemo(() => curve.type === 'circle' ? [clipPlane] : [], [curve.type, clipPlane])
-  const noRaycast = useMemo(() => () => null, [])
 
   if (curve.type === 'line') {
     const x1w = curve.x1 - gridW / 2, y1w = curve.y1 - gridD / 2
