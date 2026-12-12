@@ -125,7 +125,7 @@ export default function ContestsPage({ onClose, roomItems = [], catalogue = {}, 
       .insert({ contest_id: c.id, user_id: user.id, post_id: post.id })
     if (ee) { setError(ee.message); setSubmitting(false); return }
 
-    await supabase.from('loyalty_points').insert({ user_id: user.id, amount: 5, reason: 'contest_entry', ref_id: c.id })
+    // Contest-entry points are awarded by a DB trigger (migration 069)
     setMyEntries(prev => new Set([...prev, c.id]))
     setJoining(null); setEntryForm({ title: '', description: '' }); setSubmitting(false)
     fetchContests()
@@ -134,23 +134,23 @@ export default function ContestsPage({ onClose, roomItems = [], catalogue = {}, 
   async function toggleVote(entry) {
     if (!user) return
     const voted = myVotes[entry.id]
+    // vote_count and the vote loyalty point are maintained by DB triggers (migration 069)
     if (voted) {
-      await supabase.from('contest_votes').delete().eq('entry_id', entry.id).eq('user_id', user.id)
-      await supabase.from('contest_entries').update({ vote_count: Math.max(0, entry.vote_count - 1) }).eq('id', entry.id)
+      const { error } = await supabase.from('contest_votes').delete().eq('entry_id', entry.id).eq('user_id', user.id)
+      if (error) return
       setMyVotes(prev => { const n = { ...prev }; delete n[entry.id]; return n })
       setContests(prev => prev.map(ct => ({
         ...ct, contest_entries: (ct.contest_entries ?? []).map(e =>
           e.id === entry.id ? { ...e, vote_count: Math.max(0, e.vote_count - 1) } : e)
       })))
     } else {
-      await supabase.from('contest_votes').insert({ entry_id: entry.id, user_id: user.id })
-      await supabase.from('contest_entries').update({ vote_count: entry.vote_count + 1 }).eq('id', entry.id)
+      const { error } = await supabase.from('contest_votes').insert({ entry_id: entry.id, user_id: user.id })
+      if (error) return
       setMyVotes(prev => ({ ...prev, [entry.id]: true }))
       setContests(prev => prev.map(ct => ({
         ...ct, contest_entries: (ct.contest_entries ?? []).map(e =>
           e.id === entry.id ? { ...e, vote_count: e.vote_count + 1 } : e)
       })))
-      await supabase.from('loyalty_points').insert({ user_id: user.id, amount: 1, reason: 'contest_vote', ref_id: entry.id })
     }
   }
 

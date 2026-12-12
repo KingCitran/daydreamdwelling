@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react'
 import { useTheme } from '@shared/ThemeProvider'
-import { useAuth } from '@shared/auth/AuthContext'
 import { supabase } from '@shared/supabase'
 import InlineAlert from '../ui/InlineAlert'
 
@@ -8,7 +7,6 @@ const TABS = ['pending', 'approved', 'rejected']
 
 export default function SellerApprovalPage() {
   const t = useTheme()
-  const { user } = useAuth()
   const [tab, setTab] = useState('pending')
   const [sellers, setSellers] = useState([])
   const [loading, setLoading] = useState(true)
@@ -33,34 +31,30 @@ export default function SellerApprovalPage() {
     setLoading(false)
   }
 
+  // Seller status changes go through the admin_set_seller_status RPC (migration
+  // 069): profiles has no admin UPDATE policy, and the guard trigger blocks
+  // non-admins from touching these columns.
+  async function setStatus(id, status, reason = null) {
+    const { error } = await supabase.rpc('admin_set_seller_status', {
+      p_user_id: id, p_status: status, p_reason: reason,
+    })
+    if (error) { alert(`Couldn't update seller: ${error.message}`); return false }
+    return true
+  }
+
   async function approve(id) {
-    await supabase.from('profiles').update({
-      seller_status: 'approved',
-      seller_approved_at: new Date().toISOString(),
-      seller_approved_by: user.id,
-      role: 'seller',
-    }).eq('id', id)
-    load()
+    if (await setStatus(id, 'approved')) load()
   }
 
   async function reject(id) {
-    await supabase.from('profiles').update({
-      seller_status: 'rejected',
-      seller_rejected_reason: rejectReason || null,
-    }).eq('id', id)
+    if (!(await setStatus(id, 'rejected', rejectReason || null))) return
     setRejectReason('')
     setExpanded(null)
     load()
   }
 
   async function revert(id) {
-    await supabase.from('profiles').update({
-      seller_status: 'pending',
-      seller_rejected_reason: null,
-      seller_approved_at: null,
-      seller_approved_by: null,
-    }).eq('id', id)
-    load()
+    if (await setStatus(id, 'pending')) load()
   }
 
   const s = styles(t)

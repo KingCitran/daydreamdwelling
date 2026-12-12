@@ -63,14 +63,21 @@ function ApplyButton() {
   const t = useTheme()
   const { user } = useAuth()
   const [sent, setSent] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(null)
   async function apply() {
-    await supabase.from('profiles').update({
+    if (busy) return
+    setBusy(true); setErr(null)
+    const { error } = await supabase.from('profiles').update({
       seller_status: 'pending',
       seller_applied_at: new Date().toISOString(),
     }).eq('id', user.id)
+    setBusy(false)
+    if (error) { setErr("Couldn't submit your application — please try again."); return }
     setSent(true)
   }
   if (sent) return <p style={{ fontSize: 14, color: '#2a9a6a', margin: '0 0 16px' }}>Application submitted!</p>
+  if (err) return <p style={{ fontSize: 14, color: '#c04040', margin: '0 0 16px', cursor: 'pointer' }} onClick={() => setErr(null)}>{err}</p>
   return (
     <button onClick={apply} style={{ padding: '12px 32px', fontSize: 15, fontWeight: 600, background: t.accent, color: t.accentText, border: 'none', borderRadius: 10, cursor: 'pointer', marginBottom: 16, fontFamily: 'inherit' }}>
       Apply to sell

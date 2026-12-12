@@ -125,21 +125,18 @@ export default function CommunityHome({ cart, onNavigate }) {
   async function toggleHeart(postId) {
     if (!user) return
     const hearted = myHearts.has(postId)
+    // heart_count and the raindrop loyalty point are maintained by DB triggers
+    // (migration 069) — the client only adds/removes its own heart row.
     if (hearted) {
-      await supabase.from('community_hearts').delete().eq('user_id', user.id).eq('post_id', postId)
-      await supabase.from('community_posts').update({
-        heart_count: Math.max(0, (posts.find(p => p.id === postId)?.heart_count ?? 1) - 1),
-      }).eq('id', postId)
+      const { error } = await supabase.from('community_hearts').delete().eq('user_id', user.id).eq('post_id', postId)
+      if (error) return
       setMyHearts(prev => { const n = new Set(prev); n.delete(postId); return n })
       setPosts(prev => prev.map(p => p.id === postId ? { ...p, heart_count: Math.max(0, p.heart_count - 1) } : p))
     } else {
-      await supabase.from('community_hearts').insert({ user_id: user.id, post_id: postId })
-      await supabase.from('community_posts').update({
-        heart_count: (posts.find(p => p.id === postId)?.heart_count ?? 0) + 1,
-      }).eq('id', postId)
+      const { error } = await supabase.from('community_hearts').insert({ user_id: user.id, post_id: postId })
+      if (error) return
       setMyHearts(prev => new Set([...prev, postId]))
       setPosts(prev => prev.map(p => p.id === postId ? { ...p, heart_count: p.heart_count + 1 } : p))
-      await supabase.from('loyalty_points').insert({ user_id: user.id, amount: 1, reason: 'raindrop', ref_id: postId })
     }
   }
 

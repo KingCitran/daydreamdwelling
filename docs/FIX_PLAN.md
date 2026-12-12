@@ -13,7 +13,22 @@ Work top to bottom. Check items off as they land on `main`.
 - [x] `apps/customer/src/scene/Walls.jsx` — CurvedWall hooks after early return
 - [ ] `scene/Items.jsx` — conditional hooks in ItemMesh / WallItemMesh / D-window branch (latent; parent guards today)
 
-## Phase 1 — Database security (needs live policy check first)
+## Phase 1 — Database security
+Live policy dump taken 2026-12-12. **Migration 069 (part A) written — run it in the SQL Editor, then deploy app code.**
+Live-only findings: stamp_* RPCs already locked (withdrawn); seller reply policy let sellers rewrite reviews;
+all 9 profiles expose ship_from_street1; Icarus tables (calendar_events, people, …) open to any user;
+**migration 044 never applied** (printer columns missing → seller Settings save fails) → audit which other repo migrations are missing live.
+
+- [x] (069) Guard trigger on profiles: role / seller approval / stripe_* / designer_* / ad_free / google_* admin-only
+- [x] (069) `admin_set_seller_status` RPC + admin SellerApprovalPage uses it
+- [x] (069) Drop client INSERT on orders; admin read policies on orders/order_items/products
+- [x] (069) Reviews: must have bought that product; seller can only set the reply
+- [x] (069) loyalty_points / order_events client inserts closed; hearts/votes/points via triggers; counts resynced
+- [x] (069) Artist balance/rate/verified + placement status locked
+- [x] (069) Only approved sellers can set products active; draft images + discount codes no longer public
+- [x] (069) Drop Icarus tables; add missing printer columns
+- [ ] (070, part B) Hide private profile columns (column grants) after app reads own row via `get_my_profile()`
+- [ ] Check which other repo migrations never ran live
 - [ ] `profiles` SELECT is public → exposes buyer `ship_to_*` addresses, stripe ids. Restrict to owner/admin + `public_profiles` view
 - [ ] `profiles` UPDATE lets users set `role`, `seller_status`, `seller_approved_*`, `stripe_*` → guard trigger (admin only)
 - [ ] products INSERT/UPDATE + create-checkout don't require `seller_status='approved'`

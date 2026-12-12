@@ -63,17 +63,18 @@ export default function CommunityRoomPage({ postId, cart, onNavigate }) {
 
   async function toggleHeart() {
     if (!user || !post) return
+    // heart_count and the raindrop loyalty point are maintained by DB triggers
+    // (migration 069) — the client only adds/removes its own heart row.
     if (hearted) {
-      await supabase.from('community_hearts').delete().eq('user_id', user.id).eq('post_id', post.id)
-      await supabase.from('community_posts').update({ heart_count: Math.max(0, post.heart_count - 1) }).eq('id', post.id)
+      const { error } = await supabase.from('community_hearts').delete().eq('user_id', user.id).eq('post_id', post.id)
+      if (error) return
       setHearted(false)
       setPost(p => ({ ...p, heart_count: Math.max(0, p.heart_count - 1) }))
     } else {
-      await supabase.from('community_hearts').insert({ user_id: user.id, post_id: post.id })
-      await supabase.from('community_posts').update({ heart_count: post.heart_count + 1 }).eq('id', post.id)
+      const { error } = await supabase.from('community_hearts').insert({ user_id: user.id, post_id: post.id })
+      if (error) return
       setHearted(true)
       setPost(p => ({ ...p, heart_count: p.heart_count + 1 }))
-      await supabase.from('loyalty_points').insert({ user_id: user.id, amount: 1, reason: 'raindrop', ref_id: post.id })
     }
   }
 
