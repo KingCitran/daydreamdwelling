@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { ITEM_CATALOGUE } from '../data/items'
 import useCheckout from '../hooks/useCheckout'
 import { useTheme } from '@shared/ThemeProvider'
@@ -8,7 +8,7 @@ import { supabase } from '@shared/supabase'
 // totals → Stripe Checkout. The chosen rate flows through to create-checkout
 // so the buyer pays items + postage in one Stripe session.
 
-export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
+export default function CheckoutModal({ cart, catalogue, onClose, roomName, source = 'builder' }) {
   const t = useTheme()
   const st = makeStyles(t)
   const cat = catalogue ?? ITEM_CATALOGUE
@@ -51,19 +51,38 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
     })()
   }, [])
 
-  const { startCheckout, loading, error } = useCheckout({ cart, catalogue, roomName, shipping: rate, address })
+  const { startCheckout, loading, error } = useCheckout({ cart, catalogue, roomName, shipping: rate, address, source })
+
+  // Any address change invalidates an in-flight shipping quote — otherwise a
+  // slow response for the OLD address could land after the edit and enable Pay.
+  const rateReqRef = useRef(0)
+  useEffect(() => { rateReqRef.current++ }, [address])
+
+  // Cart lines we can't price (product removed, catalogue not loaded yet) must
+  // block checkout — the server would still charge for them.
+  const unresolved = cart.filter(c => {
+    const def = cat[c.typeKey] ?? ITEM_CATALOGUE[c.typeKey]
+    return !def?.sizes?.[c.sizeIndex]
+  })
 
   const addressComplete = address.line1.trim() && address.city.trim() && address.state.trim() && address.postal_code.trim()
 
   async function fetchRate() {
+    const reqId = ++rateReqRef.current
     setRateBusy(true); setRateErr(null); setRate(null)
     const items = cart.map(c => {
       const def = cat[c.typeKey] ?? ITEM_CATALOGUE[c.typeKey]
       return { typeKey: c.typeKey, qty: c.qty, unitPrice: def?.sizes?.[c.sizeIndex]?.price ?? 0, sellerId: def?._sellerId ?? null, label: def?.label }
     })
-    const { data, error: fnErr } = await supabase.functions.invoke('get-shipping-rates', {
-      body: { items, address },
-    })
+    let data, fnErr
+    try {
+      ;({ data, error: fnErr } = await supabase.functions.invoke('get-shipping-rates', {
+        body: { items, address },
+      }))
+    } catch (e) {
+      fnErr = e
+    }
+    if (reqId !== rateReqRef.current) return   // address changed mid-request → discard
     setRateBusy(false)
     let serverMessage = data?.error || null
     if (fnErr && !serverMessage) {
@@ -115,13 +134,22 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
             const def  = cat[entry.typeKey] ?? ITEM_CATALOGUE[entry.typeKey]
             const size = def?.sizes?.[entry.sizeIndex]
             const sw   = def?.swatches?.[entry.swatchIndex]
-            if (!def || !size || !sw) return null
+            if (!def || !size) {
+              return (
+                <div key={`${entry.typeKey}-${entry.sizeIndex}-${entry.swatchIndex}`} style={st.item}>
+                  <div style={st.itemInfo}>
+                    <span style={st.itemName}>Item unavailable</span>
+                    <span style={st.itemMeta}>Remove it from your cart to continue</span>
+                  </div>
+                </div>
+              )
+            }
             return (
               <div key={`${entry.typeKey}-${entry.sizeIndex}-${entry.swatchIndex}`} style={st.item}>
                 <div style={{ ...st.itemThumb, background: def?.gradient ?? def?.color ?? '#9a7aee' }} />
                 <div style={st.itemInfo}>
                   <span style={st.itemName}>{def.label}</span>
-                  <span style={st.itemMeta}>{size.label} · {sw.name}</span>
+                  <span style={st.itemMeta}>{size.label}{sw?.name ? ` · ${sw.name}` : ''}</span>
                 </div>
                 <div style={st.itemRight}>
                   <span style={st.itemQty}>×{entry.qty}</span>
@@ -223,11 +251,13 @@ export default function CheckoutModal({ cart, catalogue, onClose, roomName }) {
           {error && <p style={st.error}>{error}</p>}
 
           <button
-            style={{ ...st.payBtn, opacity: (loading || !rate) ? 0.5 : 1, cursor: (loading || !rate) ? 'default' : 'pointer' }}
+            style={{ ...st.payBtn, opacity: (loading || !rate || unresolved.length) ? 0.5 : 1, cursor: (loading || !rate || unresolved.length) ? 'default' : 'pointer' }}
             onClick={startCheckout}
-            disabled={loading || !rate || !cart.length}
+            disabled={loading || !rate || !cart.length || unresolved.length > 0}
           >
-            {loading ? 'Redirecting…' : rate ? `Pay $${total.toFixed(2)} →` : 'Enter address to continue'}
+            {loading ? 'Redirecting…'
+              : unresolved.length ? 'Remove unavailable items to continue'
+              : rate ? `Pay $${total.toFixed(2)} →` : 'Enter address to continue'}
           </button>
 
           <button style={st.cancelBtn} onClick={onClose}>Back to Cart</button>

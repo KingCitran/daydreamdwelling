@@ -94,7 +94,7 @@ export default function HomePage({ onNavigate }) {
                   </div>
                   <div style={s.productMeta}>
                     <p style={s.productName}>{p.name}</p>
-                    <p style={s.productPrice}>${(p.price / 100).toFixed(2)}</p>
+                    <p style={s.productPrice}>${Number(p.price ?? 0).toFixed(2)}</p>
                   </div>
                 </button>
               ))}

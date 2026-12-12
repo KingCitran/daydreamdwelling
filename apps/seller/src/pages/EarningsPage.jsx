@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '@shared/auth/AuthContext'
 import { useTheme } from '@shared/ThemeProvider'
 import { supabase } from '@shared/supabase'
+import { ORDER_ITEM_MONEY_COLS, normalizeOrderItems } from '@shared/orderItems'
 
 const MONTH_LABELS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
 const RANGE_OPTIONS = [
@@ -30,10 +31,11 @@ export default function EarningsPage() {
 
       const { data: items } = await supabase
         .from('order_items')
-        .select('product_id, quantity, unit_price, orders(status, created_at)')
+        .select(`product_id, ${ORDER_ITEM_MONEY_COLS}, orders(status, created_at)`)
         .in('product_id', productIds)
 
-      const paidItems = (items || []).filter(i => i.orders?.status === 'paid')
+      // 'fulfilled' orders are still earned revenue — only pending/refunded/cancelled are excluded
+      const paidItems = normalizeOrderItems(items || []).filter(i => i.orders?.status === 'paid' || i.orders?.status === 'fulfilled')
       const total = paidItems.reduce((s, i) => s + i.quantity * i.unit_price, 0)
 
       const byProductMap = {}

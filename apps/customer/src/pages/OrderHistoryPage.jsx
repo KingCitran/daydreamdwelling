@@ -4,6 +4,7 @@ import { useTheme } from '@shared/ThemeProvider'
 import { supabase } from '@shared/supabase'
 import useMessageThread from '@shared/useMessageThread'
 import useSignedOrderPhoto from '@shared/useSignedOrderPhoto'
+import { ORDER_ITEM_MONEY_COLS, normalizeOrderItems } from '@shared/orderItems'
 
 // Buyer-facing order history. Mounts via `?orders=1`. Mirrors the seller
 // OrdersPage data shape but presented from the buyer's POV: their orders,
@@ -83,7 +84,7 @@ export default function OrderHistoryPage({ onBack }) {
           estimated_delivery_days,
           refunded_at, refund_amount_cents, refund_reason,
           order_items(
-            id, quantity, unit_price, size_label, swatch_name, product_name,
+            id, product_id, ${ORDER_ITEM_MONEY_COLS}, size_label, swatch_name, product_name,
             fulfillment_status, tracking_number, pre_ship_photo_path, seller_id,
             products(label, product_images(storage_path, is_primary),
                      seller:profiles!products_seller_id_fkey(id, display_name))
@@ -92,7 +93,7 @@ export default function OrderHistoryPage({ onBack }) {
         .or(filter)
         .order('created_at', { ascending: false })
       if (error) console.warn('[orders] load error:', error.message)
-      setOrders(data || [])
+      setOrders((data || []).map(o => ({ ...o, order_items: normalizeOrderItems(o.order_items) })))
       setLoading(false)
     }
     load()
@@ -329,9 +330,10 @@ function ReviewBlock({ orderId, productId, productName, t, s }) {
   const [rating, setRating] = useState(5)
   const [body, setBody] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [errorMsg, setErrorMsg] = useState(null)
 
   useEffect(() => {
-    if (!user || !orderId) return
+    if (!user || !orderId || !productId) return
     supabase.from('reviews').select('*')
       .eq('order_id', orderId)
       .eq('user_id', user.id)
@@ -340,7 +342,8 @@ function ReviewBlock({ orderId, productId, productName, t, s }) {
       .then(({ data }) => { setReview(data); setLoaded(true) })
   }, [user, orderId, productId])
 
-  if (!loaded || !user) return null
+  // No product id (e.g. the listing was deleted) → nothing reviewable
+  if (!loaded || !user || !productId) return null
 
   if (review) {
     return (
@@ -371,6 +374,7 @@ function ReviewBlock({ orderId, productId, productName, t, s }) {
   async function submit() {
     if (submitting) return
     setSubmitting(true)
+    setErrorMsg(null)
     const { data, error } = await supabase.from('reviews').insert({
       order_id: orderId,
       product_id: productId,
@@ -380,6 +384,7 @@ function ReviewBlock({ orderId, productId, productName, t, s }) {
     }).select().single()
     setSubmitting(false)
     if (!error && data) { setReview(data); setOpen(false) }
+    else setErrorMsg("Couldn't save your review — please try again.")
   }
 
   return (
@@ -409,6 +414,7 @@ function ReviewBlock({ orderId, productId, productName, t, s }) {
         }}>{submitting ? 'Submitting...' : 'Submit review'}</button>
         <button onClick={() => setOpen(false)} style={{ padding: '8px 14px', fontSize: 12, background: 'transparent', border: `1px solid ${t.surfaceBorder}`, borderRadius: 8, color: t.textSoft, cursor: 'pointer', fontFamily: 'inherit' }}>Cancel</button>
       </div>
+      {errorMsg && <div style={{ marginTop: 8, fontSize: 12, color: '#d05050' }}>{errorMsg}</div>}
     </div>
   )
 }

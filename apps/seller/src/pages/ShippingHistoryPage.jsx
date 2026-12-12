@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useAuth } from '@shared/auth/AuthContext'
 import { useTheme } from '@shared/ThemeProvider'
 import { supabase } from '@shared/supabase'
+import { ORDER_ITEM_MONEY_COLS, normalizeOrderItems } from '@shared/orderItems'
 
 // Dedicated Shipping History page. Independent of OrdersPage — this is where
 // the seller comes to see and reprint everything they've ever shipped, grouped
@@ -41,7 +42,7 @@ export default function ShippingHistoryPage() {
       const { data } = await supabase
         .from('order_items')
         .select(`
-          id, quantity, unit_price, size_label, swatch_name,
+          id, ${ORDER_ITEM_MONEY_COLS}, size_label, swatch_name,
           fulfillment_status, tracking_number, label_url, label_purchased_at,
           shipping_cost_cents, shipping_carrier, shipping_service, label_session_id,
           products(label, product_images(storage_path, is_primary)),
@@ -51,7 +52,7 @@ export default function ShippingHistoryPage() {
         .in('product_id', productIds)
         .not('label_url', 'is', null)
         .order('label_purchased_at', { ascending: false })
-      setItems(data ?? [])
+      setItems(normalizeOrderItems(data ?? []))
       setLoading(false)
     }
     load()

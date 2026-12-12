@@ -9,9 +9,12 @@ export default function useCart() {
   const cartCount = items.reduce((s, i) => s + i.qty, 0)
   const cartTotal = items.reduce((s, i) => s + i.price * i.qty, 0)
 
+  // sizeIndex/swatchIndex index into the sort_order-sorted lists — the same
+  // ordering create-checkout uses to look up the real price server-side.
   const addToCart = useCallback((product, sizeIndex, swatchIndex) => {
-    const size   = product.product_sizes?.[sizeIndex]
-    const swatch = product.product_swatches?.[swatchIndex]
+    const bySort = (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+    const size   = (product.product_sizes ?? []).slice().sort(bySort)[sizeIndex]
+    const swatch = (product.product_swatches ?? []).slice().sort(bySort)[swatchIndex]
     const key    = `${product.id}-${sizeIndex}-${swatchIndex}`
     setItems(prev => {
       const existing = prev.find(i => i.key === key)
@@ -19,6 +22,8 @@ export default function useCart() {
       return [...prev, {
         key,
         productId:   product.id,
+        sizeIndex,
+        swatchIndex,
         label:       product.label,
         brand:       product.brand,
         sizeLabel:   size?.label ?? '',
@@ -44,7 +49,8 @@ export default function useCart() {
     setLoading(true); setError(null)
     try {
       const lineItems = items.map(i => ({
-        typeKey: i.productId, label: i.label, sizeLabel: i.sizeLabel,
+        typeKey: i.productId, sizeIndex: i.sizeIndex, swatchIndex: i.swatchIndex,
+        label: i.label, sizeLabel: i.sizeLabel,
         swatchName: i.swatchName, unitPrice: i.price, qty: i.qty,
       }))
       const { data, error: fnErr } = await supabase.functions.invoke('create-checkout', {
@@ -56,10 +62,12 @@ export default function useCart() {
       })
       if (fnErr) throw new Error(fnErr.message)
       if (data?.error) throw new Error(data.error)
-      if (data?.url) window.location.href = data.url
+      if (!data?.url) throw new Error('Checkout could not be started — please try again.')
+      // Stay in loading state while the browser navigates to Stripe, so a
+      // second click can't create a duplicate checkout session.
+      window.location.href = data.url
     } catch (err) {
       setError(err.message)
-    } finally {
       setLoading(false)
     }
   }, [items])

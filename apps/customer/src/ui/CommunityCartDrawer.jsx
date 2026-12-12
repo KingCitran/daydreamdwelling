@@ -1,17 +1,19 @@
 import { useTheme } from '@shared/ThemeProvider'
 import { ITEM_CATALOGUE } from '../data/items'
 
-export default function CommunityCartDrawer({ cart, onClose, onCheckout }) {
+// catalogue: merged static + live seller products (useShopProducts). Falls back
+// to the static catalogue, which has no seller (UUID) items.
+export default function CommunityCartDrawer({ cart, catalogue = ITEM_CATALOGUE, onClose, onCheckout }) {
   const t = useTheme()
   const { items, updateQty, removeItem, clear } = cart
 
   function getLabel(typeKey) {
-    const cat = ITEM_CATALOGUE[typeKey]
-    return cat?.label ?? typeKey.slice(0, 8) + '...'
+    const cat = catalogue[typeKey] ?? ITEM_CATALOGUE[typeKey]
+    return cat?.label ?? 'Loading item…'
   }
 
   function getPrice(item) {
-    const cat = ITEM_CATALOGUE[item.typeKey]
+    const cat = catalogue[item.typeKey] ?? ITEM_CATALOGUE[item.typeKey]
     if (!cat) return 0
     return cat.sizes?.[item.sizeIndex]?.price ?? cat.price ?? 0
   }

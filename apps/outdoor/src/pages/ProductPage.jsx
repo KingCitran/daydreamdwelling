@@ -24,8 +24,10 @@ export default function ProductPage({ productId, cart, onNavigate }) {
   if (loading) return <div style={{ maxWidth: 1100, margin: '0 auto', padding: '28px 24px' }}><p style={{ color: '#9aaa8a', fontSize: 14 }}>Loading…</p></div>
   if (!product) return <div style={{ maxWidth: 1100, margin: '0 auto', padding: '28px 24px' }}><p style={{ color: '#9aaa8a', fontSize: 14 }}>Product not found.</p></div>
 
-  const sizes   = product.product_sizes    || []
-  const swatches = product.product_swatches || []
+  // Sort by sort_order so indices match what create-checkout prices against
+  const bySort  = (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0)
+  const sizes   = (product.product_sizes    || []).slice().sort(bySort)
+  const swatches = (product.product_swatches || []).slice().sort(bySort)
   const tags    = product.product_tags     || []
   const size    = sizes[sizeIndex]
   const swatch  = swatches[swatchIndex]

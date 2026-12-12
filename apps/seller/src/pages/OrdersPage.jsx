@@ -7,6 +7,7 @@ import useSignedOrderPhoto from '@shared/useSignedOrderPhoto'
 import { detectCarrier } from '../utils/carrierDetect'
 import OrderActivityLog from '../components/OrderActivityLog'
 import QuickReplyTemplates from '../components/QuickReplyTemplates'
+import { ORDER_ITEM_MONEY_COLS, normalizeOrderItems } from '@shared/orderItems'
 
 const PAYMENT_COLORS = { paid: ['#88d8b0', '#eeffF6'], pending: ['#ffc87a', '#fff8ee'], cancelled: ['#f09090', '#fff0f0'] }
 const FULFILLMENT_STEPS = ['packed', 'shipped', 'delivered']
@@ -229,7 +230,7 @@ export default function OrdersPage({ onNavigate }) {
       const { data } = await supabase
         .from('order_items')
         .select(`
-          id, quantity, unit_price, size_label, swatch_name, created_at,
+          id, ${ORDER_ITEM_MONEY_COLS}, size_label, swatch_name, created_at,
           fulfillment_status, tracking_number, seller_note,
           pre_ship_photo_path, pre_ship_photo_uploaded_at,
           label_url, shipping_carrier, shipping_service, shipping_cost_cents, label_purchased_at, label_session_id,
@@ -243,7 +244,7 @@ export default function OrdersPage({ onNavigate }) {
         .in('product_id', productIds)
         .order('created_at', { ascending: false })
 
-      setRows(data || [])
+      setRows(normalizeOrderItems(data || []))
       setLoading(false)
     }
     load()

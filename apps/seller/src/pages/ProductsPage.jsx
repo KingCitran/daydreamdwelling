@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '@shared/auth/AuthContext'
 import { useTheme } from '@shared/ThemeProvider'
 import { supabase } from '@shared/supabase'
+import { ORDER_ITEM_MONEY_COLS, normalizeOrderItems } from '@shared/orderItems'
 
 const MODEL_STATUS = {
   none:       { label: 'No 3D',      color: '#888' },
@@ -51,10 +52,10 @@ export default function ProductsPage({ onNavigate }) {
       const ids = rows.map(p => p.id)
       const { data: items } = await supabase
         .from('order_items')
-        .select('product_id, quantity')
+        .select(`product_id, ${ORDER_ITEM_MONEY_COLS}`)
         .in('product_id', ids)
       const totals = {}
-      for (const it of items || []) {
+      for (const it of normalizeOrderItems(items || [])) {
         totals[it.product_id] = (totals[it.product_id] || 0) + it.quantity
       }
       setUnitsSold(totals)

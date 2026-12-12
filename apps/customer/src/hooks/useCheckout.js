@@ -3,7 +3,9 @@ import { supabase } from '@shared/supabase'
 import { useMood } from '@shared/useMood'
 import { ITEM_CATALOGUE } from '../data/items'
 
-export default function useCheckout({ cart, catalogue, roomName, shipping, address }) {
+// source: 'builder' (default) or 'community' — decides where Stripe sends the
+// buyer back, so only the cart that was actually checked out gets cleared.
+export default function useCheckout({ cart, catalogue, roomName, shipping, address, source = 'builder' }) {
   const [loading, setLoading] = useState(false)
   const [error,   setError]   = useState(null)
   const { mood }              = useMood('customer')
@@ -35,6 +37,10 @@ export default function useCheckout({ cart, catalogue, roomName, shipping, addre
       }
     })
 
+    const returnBase = source === 'community'
+      ? `${window.location.origin}/community`
+      : window.location.origin
+
     try {
       const { data, error: fnError } = await supabase.functions.invoke('create-checkout', {
         body: {
@@ -43,20 +49,22 @@ export default function useCheckout({ cart, catalogue, roomName, shipping, addre
           buyerRoom:    roomName ?? null,
           shipping:     shipping ?? null,   // { rateId, amount, carrier, service }
           address:      address ?? null,    // shipping address chosen at quote time
-          successUrl:   `${window.location.origin}?checkout=success`,
-          cancelUrl:    `${window.location.origin}?checkout=cancelled`,
+          successUrl:   `${returnBase}?checkout=success`,
+          cancelUrl:    `${returnBase}?checkout=cancelled`,
         },
       })
 
       if (fnError) throw new Error(fnError.message)
       if (data?.error) throw new Error(data.error)
-      if (data?.url) window.location.href = data.url
+      if (!data?.url) throw new Error('Checkout could not be started — please try again.')
+      // Stay in loading state while the browser navigates to Stripe, so a
+      // second click can't create a duplicate checkout session.
+      window.location.href = data.url
     } catch (err) {
       setError(err.message)
-    } finally {
       setLoading(false)
     }
-  }, [cart, catalogue, mood, roomName, shipping, address])
+  }, [cart, catalogue, mood, roomName, shipping, address, source])
 
   return { startCheckout, loading, error }
 }

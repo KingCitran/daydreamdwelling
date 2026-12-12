@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAuth } from '@shared/auth/AuthContext'
 import { useTheme } from '@shared/ThemeProvider'
 import { supabase } from '@shared/supabase'
+import { ORDER_ITEM_MONEY_COLS, normalizeOrderItems } from '@shared/orderItems'
 
 // Stat cards use a single neutral palette — visual differentiation comes
 // from the value itself and the delta, not background color. Overdue gets
@@ -38,10 +39,11 @@ export default function DashboardPage({ onNavigate }) {
       let recentOrders = [], topRows = [], attnOrders = []
 
       if (productIds.length) {
-        const { data: items } = await supabase
+        const { data: rawItems } = await supabase
           .from('order_items')
-          .select('product_id, quantity, unit_price, created_at, fulfillment_status, orders(id, status, created_at, user_id, guest_email)')
+          .select(`product_id, ${ORDER_ITEM_MONEY_COLS}, created_at, fulfillment_status, orders(id, status, created_at, user_id, guest_email)`)
           .in('product_id', productIds)
+        const items = normalizeOrderItems(rawItems)
 
         const now = Date.now()
         const day = 24 * 60 * 60 * 1000
@@ -127,20 +129,24 @@ export default function DashboardPage({ onNavigate }) {
 
         const { data: ro } = await supabase
           .from('order_items')
-          .select('id, quantity, unit_price, created_at, products(label), orders(id, status, created_at)')
+          .select(`id, ${ORDER_ITEM_MONEY_COLS}, created_at, products(label), orders(id, status, created_at)`)
           .in('product_id', productIds)
           .order('created_at', { ascending: false })
           .limit(5)
-        recentOrders = ro || []
+        recentOrders = normalizeOrderItems(ro || [])
 
+        // Needs attention = paid orders whose item hasn't shipped yet, oldest first.
+        // orders!inner makes the orders.status filter actually filter rows (a plain
+        // embed only nulls the embed, so .limit(8) used to grab arbitrary old items).
         const { data: attn } = await supabase
           .from('order_items')
-          .select('id, quantity, products(label), orders(id, status, created_at)')
+          .select(`id, ${ORDER_ITEM_MONEY_COLS}, fulfillment_status, products(label), orders!inner(id, status, created_at)`)
           .in('product_id', productIds)
           .eq('orders.status', 'paid')
+          .or('fulfillment_status.is.null,fulfillment_status.eq.packed')
           .order('created_at', { ascending: true })
           .limit(8)
-        attnOrders = (attn || []).filter(it => it.orders?.status === 'paid')
+        attnOrders = normalizeOrderItems(attn || [])
       }
 
       setStats(empty)

@@ -39,10 +39,12 @@ export function useCommunityCart() {
         const existing = next.find(i =>
           i.typeKey === item.typeKey && i.sizeIndex === item.sizeIndex && i.swatchIndex === item.swatchIndex
         )
+        // resolveRoomItems groups duplicates (4 identical chairs → qty 4)
+        const addQty = Math.max(1, item.qty ?? 1)
         if (existing) {
-          next = next.map(i => i === existing ? { ...i, qty: i.qty + 1 } : i)
+          next = next.map(i => i === existing ? { ...i, qty: i.qty + addQty } : i)
         } else {
-          next.push({ typeKey: item.typeKey, sizeIndex: item.sizeIndex ?? 0, swatchIndex: item.swatchIndex ?? 0, qty: 1 })
+          next.push({ typeKey: item.typeKey, sizeIndex: item.sizeIndex ?? 0, swatchIndex: item.swatchIndex ?? 0, qty: addQty })
         }
       }
       saveCart(next)

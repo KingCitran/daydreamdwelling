@@ -22,6 +22,7 @@ import { useMusicPlayer } from '../contexts/MusicPlayerContext'
 import CommunityCartDrawer from '../ui/CommunityCartDrawer'
 import CheckoutModal from '../ui/CheckoutModal'
 import { useCommunityCart } from '../hooks/useCommunityCart'
+import useShopProducts from '../hooks/useShopProducts'
 
 function parsePath() {
   const p = window.location.pathname.replace(/\/+$/, '') || '/community'
@@ -40,9 +41,29 @@ export default function CommunityApp() {
   const t = useTheme()
   const { user } = useAuth()
   const [authOpen, setAuthOpen] = useState(false)
-  const [cartOpen, setCartOpen] = useState(false)
+  // Cancelled Stripe checkout → reopen the cart so the buyer lands where they left off
+  const [cartOpen, setCartOpen] = useState(() =>
+    new URLSearchParams(window.location.search).get('checkout') === 'cancelled')
   const [checkoutOpen, setCheckoutOpen] = useState(false)
   const cart = useCommunityCart()
+  // Merged static + live seller catalogue, so seller items in the cart get real prices
+  const catalogue = useShopProducts()
+  // Stripe sends community checkouts back to /community?checkout=success|cancelled.
+  // Read it once on mount; clear only the community cart (builder cart untouched).
+  const [checkoutNotice, setCheckoutNotice] = useState(() => {
+    const s = new URLSearchParams(window.location.search).get('checkout')
+    return s === 'success' || s === 'cancelled' ? s : null
+  })
+  const { clear: clearCart } = cart
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const status = params.get('checkout')
+    if (status !== 'success' && status !== 'cancelled') return
+    if (status === 'success') clearCart()
+    params.delete('checkout')
+    const qs = params.toString()
+    window.history.replaceState(null, '', window.location.pathname + (qs ? `?${qs}` : ''))
+  }, [clearCart])
   const [currentPath, setCurrentPath] = useState(() => parsePath().path)
   const [currentSegs, setCurrentSegs] = useState(() => parsePath().segs)
 
@@ -245,8 +266,18 @@ export default function CommunityApp() {
 
       {/* Overlays */}
       {authOpen && <AuthModal onClose={() => setAuthOpen(false)} />}
-      {cartOpen && <CommunityCartDrawer cart={cart} onClose={() => setCartOpen(false)} onCheckout={() => { setCartOpen(false); setCheckoutOpen(true) }} />}
-      {checkoutOpen && <CheckoutModal cart={cart.items} onClose={() => setCheckoutOpen(false)} roomName="Community" />}
+      {cartOpen && <CommunityCartDrawer cart={cart} catalogue={catalogue} onClose={() => setCartOpen(false)} onCheckout={() => { setCartOpen(false); setCheckoutOpen(true) }} />}
+      {checkoutOpen && <CheckoutModal cart={cart.items} catalogue={catalogue} source="community" onClose={() => setCheckoutOpen(false)} roomName="Community" />}
+      {checkoutNotice === 'success' && (
+        <div role="status" onClick={() => setCheckoutNotice(null)} style={{
+          position: 'fixed', bottom: 24, left: '50%', transform: 'translateX(-50%)', zIndex: 400,
+          padding: '12px 20px', borderRadius: 12, background: t.surface, color: t.text,
+          border: `1px solid ${t.surfaceBorder}`, boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+          fontSize: 14, cursor: 'pointer',
+        }}>
+          ✓ Order placed! A confirmation email is on its way. <a href="/?orders=1" style={{ color: t.accent }}>View orders</a>
+        </div>
+      )}
       <FeedbackButton />
     </div>
   )
